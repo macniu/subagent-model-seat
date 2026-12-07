@@ -1,6 +1,6 @@
 {
   "name": "@local/subagent-model-seat",
-  "version": "1.4.2",
+  "version": "1.5.1",
   "private": true,
   "type": "module",
   "exports": {

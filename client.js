@@ -95,8 +95,8 @@ window.__ModuleLoader__.load({
         nav: '子智能体模型', title: '子智能体模型配置',
         loading: '加载中…', noWorkspace: '没有找到工作区', noSessions: '该工作区下没有对话',
         pick: '从左侧选择一个对话', oneClick: '一键统一',
-        oneClickDesc: '该对话委派的子智能体统一用这个模型',
-        single: '逐个配置', singleDesc: '给下面每个子会话单独指定',
+        oneClickDesc: '勾选了子智能体时只改勾选项；未勾选时改该对话的默认委派模型',
+        single: '逐个配置', singleDesc: '勾选后可批量改模型 / 群发命令',
         apply: '应用', applying: '应用中…', applied: '已应用', failed: '设置失败',
         appliedNothing: '该对话还没有子会话',
         allChildren: '个子智能体', child: '子', currentModel: '当前模型',
@@ -111,13 +111,27 @@ window.__ModuleLoader__.load({
         sessionInUse: '该会话正在写入，稍后再试',
         modelUnavailable: '这个模型当前不可用（缺凭据或通道不支持）',
         sessionMissing: '找不到该会话', badRequest: '请求参数不合法',
+        selectColumn: '选择', selectAll: '全选', clearSelection: '清空选择',
+        selectedCount: '已选 {count} 个', batchTitle: '批量设置模型',
+        batchModelDesc: '对勾选项统一应用同一个模型', batchApply: '应用到所选',
+        batchApplying: '应用中…', noRowsSelected: '请先勾选子智能体',
+        parentLabel: '主对话', parentHint: '勾选后，群发命令会发给它的全部子智能体',
+        promptTitle: '群发提示词', promptPlaceholder: '输入要发送给所选子智能体的内容…',
+        promptDelivery: '投递方式', deliveryQueue: '排队', deliverySteer: '插队',
+        sendPrompt: '发送', sendingPrompt: '发送中…', promptEmpty: '提示词不能为空',
+        batchProgress: '进度 {done}/{total}', modelSummary: '模型：成功 {ok}，失败 {failed}',
+        promptSummary: '已投递 {ok}，失败 {failed}', accepted: '已投递', notAccepted: '未投递',
+        skippedOrdinary: '已跳过 {count} 个普通对话', notResumable: '该子会话不可续聊（只读）',
+        deliveryUnavailable: '当前无法投递（通道忙/已达上限）',
+        unauthorized: '无权限或找不到可投递的子智能体树', invalidTimeZone: '时区无效',
+        cancelled: '已取消', internalError: '服务错误',
       },
       en: {
         nav: 'Subagent Models', title: 'Subagent Model Configuration',
         loading: 'Loading…', noWorkspace: 'No workspaces found', noSessions: 'No conversations in this workspace',
         pick: 'Pick a conversation on the left', oneClick: 'Apply to all',
-        oneClickDesc: 'Use one model for every subagent this conversation delegates',
-        single: 'Configure individually', singleDesc: 'Assign a model to each subagent below',
+        oneClickDesc: 'Checked subagents only; if none are checked, changes this conversation’s default delegation model',
+        single: 'Configure individually', singleDesc: 'Check rows to batch-apply a model or broadcast a command',
         apply: 'Apply', applying: 'Applying…', applied: 'Applied', failed: 'Failed',
         appliedNothing: 'No subagent sessions yet',
         allChildren: 'subagents', child: 'sub', currentModel: 'Current model',
@@ -132,6 +146,20 @@ window.__ModuleLoader__.load({
         sessionInUse: 'This session is writing; try again shortly',
         modelUnavailable: 'This model is unavailable right now (missing credentials or unsupported route)',
         sessionMissing: 'Session not found', badRequest: 'Invalid request',
+        selectColumn: 'Select', selectAll: 'Select all', clearSelection: 'Clear',
+        selectedCount: '{count} selected', batchTitle: 'Batch model',
+        batchModelDesc: 'Apply one model to all checked rows', batchApply: 'Apply to selected',
+        batchApplying: 'Applying…', noRowsSelected: 'Check at least one subagent first',
+        parentLabel: 'Main conversation', parentHint: 'When checked, the broadcast goes to all of its subagents',
+        promptTitle: 'Broadcast prompt', promptPlaceholder: 'Type a message for the selected subagents…',
+        promptDelivery: 'Delivery', deliveryQueue: 'Queue', deliverySteer: 'Steer',
+        sendPrompt: 'Send', sendingPrompt: 'Sending…', promptEmpty: 'Prompt cannot be empty',
+        batchProgress: 'Progress {done}/{total}', modelSummary: 'Model: {ok} ok, {failed} failed',
+        promptSummary: 'Delivered {ok}, failed {failed}', accepted: 'Delivered', notAccepted: 'Not delivered',
+        skippedOrdinary: 'Skipped {count} ordinary conversation(s)', notResumable: 'Subagent is not continuable (read-only)',
+        deliveryUnavailable: 'Delivery unavailable (busy / at capacity)',
+        unauthorized: 'No access or no live subagent tree', invalidTimeZone: 'Invalid time zone',
+        cancelled: 'Cancelled', internalError: 'Internal error',
       },
     }
     const T = SETTINGS_STRINGS[locale]
@@ -239,6 +267,25 @@ window.__ModuleLoader__.load({
 .sms-set-msg[data-kind=ok]{color:var(--dsw-alias-state-success-primary,#2f8f4e)}
 .sms-set-msg[data-kind=err]{color:var(--dsw-alias-state-error-primary,#e5484d)}
 .sms-set-empty{padding:20px 8px;color:var(--dsw-alias-label-tertiary,#8e8e8e);text-align:center}
+.sms-set-checkrow{display:flex;flex:0 0 auto;align-items:center;gap:4px;min-width:0}
+.sms-set-checkbox{flex:0 0 auto;width:14px;height:14px;margin:0 1px;accent-color:var(--dsw-alias-state-business-primary,#4d6bfe);cursor:pointer}
+.sms-set-checkbox:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#4d6bfe));outline-offset:2px}
+.sms-set-batch{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.14));border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-layer-1,transparent);flex:0 0 auto;min-width:0}
+.sms-set-batch-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.sms-set-batch-title{font-weight:600;flex:0 0 auto}
+.sms-set-batch-row{display:flex;align-items:flex-end;gap:6px;flex-wrap:wrap;min-width:0}
+.sms-set-textarea{box-sizing:border-box;flex:1 1 240px;min-width:120px;resize:vertical;min-height:34px;max-height:120px;padding:4px 8px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.2));border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-layer-1,transparent);color:inherit;font:inherit;outline:none}
+.sms-set-textarea:focus-visible{border-color:var(--dsw-alias-state-business-primary,#4d6bfe)}
+.sms-set-textarea::placeholder{color:var(--dsw-alias-label-dimmed,#9a9a9a)}
+.sms-set-select{height:26px;padding:0 6px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.2));border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-layer-2,transparent);color:inherit;font:inherit;cursor:pointer;flex:0 0 auto}
+.sms-set-progress{display:flex;flex-direction:column;gap:4px;padding:6px 10px;border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-layer-1,transparent);flex:0 0 auto}
+.sms-set-progress-bar{height:4px;border-radius:2px;background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.12));overflow:hidden}
+.sms-set-progress-fill{height:100%;background:var(--dsw-alias-state-business-primary,#4d6bfe);transition:width 140ms ease}
+.sms-set-result{display:flex;gap:6px;padding:2px 0;font-size:11px;line-height:16px;min-width:0}
+.sms-set-result[data-kind=ok]{color:var(--dsw-alias-state-success-primary,#2f8f4e)}
+.sms-set-result[data-kind=err]{color:var(--dsw-alias-state-error-primary,#e5484d)}
+.sms-set-result-name{flex:0 1 160px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sms-set-result-msg{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-tertiary,#8e8e8e)}
 .sms-st-field-wrap{display:flex;flex-direction:column;gap:2px;flex:1 1 200px;min-width:0}
 .sms-st-field-narrow{flex:0 1 126px}
 .sms-st-field-label{color:var(--dsw-alias-label-tertiary,#8e8e8e);font-size:10px;line-height:14px}
@@ -1287,6 +1334,16 @@ window.__ModuleLoader__.load({
       /** Optimistic route overlay: a cold write cannot move the summary
        * projection until the session is reopened, so remember what we wrote. */
       const [localRoute, setLocalRoute] = useState({})
+      /* Batch selection + broadcast state (all in-memory; no plugin persistence). */
+      const [checked, setChecked] = useState(() => new Set())
+      const [batchPick, setBatchPick] = useState({ provider: '', model: '', effort: '', efforts: [] })
+      const [promptDraft, setPromptDraft] = useState('')
+      const [delivery, setDelivery] = useState('queue')
+      const [batch, setBatch] = useState({
+        phase: 'idle', op: null, total: 0, done: 0, ok: 0, failed: 0, skipped: 0, results: [],
+      })
+      const cancelRef = useRef(false)
+      const running = busy || batch.phase === 'running'
 
       const byId = sl.byId ?? {}
 
@@ -1295,6 +1352,8 @@ window.__ModuleLoader__.load({
         setPick({ provider: '', model: '', effort: '', efforts: [] })
         setChildPick({})
         setMsg(null)
+        setChecked(new Set())
+        setBatch({ phase: 'idle', op: null, total: 0, done: 0, ok: 0, failed: 0, skipped: 0, results: [] })
       }, [selected])
 
       const needle = filter.trim().toLowerCase()
@@ -1357,8 +1416,23 @@ window.__ModuleLoader__.load({
       const applyAll = async () => {
         if (selected === null) return
         if (!pick.provider || !pick.model) { setMsg({ kind: 'err', text: t.noModelPicked }); return }
+        const ids = checkedChildren()
+        const choice = { provider: pick.provider, model: pick.model, effort: pick.effort }
+        // With subagents checked, "apply to all" means "apply to the checked
+        // ones" — the main conversation is left alone.
+        if (ids.length > 0) {
+          setMsg(null)
+          setBatch({ phase: 'running', op: 'model', total: ids.length, done: 0, ok: 0, failed: 0, skipped: 0, results: [] })
+          const counts = await runPool(ids, 4, id => applyTo(id, choice))
+          setBatch(prev => ({ ...prev, phase: 'done' }))
+          setMsg({
+            kind: counts.failed > 0 ? 'err' : 'ok',
+            text: t.modelSummary.replace('{ok}', String(counts.ok)).replace('{failed}', String(counts.failed)),
+          })
+          return
+        }
         setBusy(true); setMsg(null)
-        const result = await applyTo(selected, { provider: pick.provider, model: pick.model, effort: pick.effort })
+        const result = await applyTo(selected, choice)
         setBusy(false)
         setMsg({ kind: result.ok ? 'ok' : 'err', text: result.ok ? `${t.appliedHead}${result.live ? t.appliedLive : t.appliedCold}` : result.message })
       }
@@ -1370,6 +1444,145 @@ window.__ModuleLoader__.load({
         setBusy(false)
         setMsg({ kind: result.ok ? 'ok' : 'err', text: result.ok ? `${t.appliedHead}${result.live ? t.appliedLive : t.appliedCold}` : result.message })
       }
+
+      const labelOf = (id) => {
+        const row = byId[id]
+        return row === undefined ? id : (row.displayTitle ?? row.title ?? row.id)
+      }
+
+      /** Bounded-concurrency worker pool; never aborts the whole batch on one failure. */
+      const runPool = async (ids, limit, task) => {
+        cancelRef.current = false
+        let cursor = 0
+        const totals = { ok: 0, failed: 0 }
+        const workers = Array.from({ length: Math.min(limit, ids.length) }, async () => {
+          for (;;) {
+            if (cancelRef.current) return
+            const index = cursor++
+            if (index >= ids.length) return
+            const id = ids[index]
+            const outcome = await task(id)
+            if (outcome.ok) totals.ok += 1
+            else totals.failed += 1
+            setBatch(prev => ({
+              ...prev,
+              done: prev.done + 1,
+              ok: prev.ok + (outcome.ok ? 1 : 0),
+              failed: prev.failed + (outcome.ok ? 0 : 1),
+              results: [...prev.results, { sessionId: id, title: labelOf(id), ...outcome }],
+            }))
+          }
+        })
+        await Promise.all(workers)
+        return totals
+      }
+
+      // Selection lives inside the "configure individually" block: subagent
+      // children plus the main conversation row. Model writes only ever target
+      // subagents; a checked main conversation expands to all of its children
+      // for the broadcast.
+      const checkedChildren = () => children.map(child => child.id)
+        .filter(id => checked.has(id) && byId[id] !== undefined)
+      const broadcastIds = () => {
+        const ids = new Set(checkedChildren())
+        if (selected !== null && checked.has(selected)) {
+          for (const child of children) if (byId[child.id] !== undefined) ids.add(child.id)
+        }
+        return [...ids]
+      }
+
+      const toggleCheck = (id) => setChecked(prev => {
+        const next = new Set(prev)
+        if (next.has(id)) next.delete(id)
+        else next.add(id)
+        return next
+      })
+      const toggleAll = () => setChecked(prev => {
+        const ids = [...children.map(child => child.id), ...(selected === null ? [] : [selected])]
+        const all = ids.length > 0 && ids.every(id => prev.has(id))
+        return all ? new Set() : new Set(ids)
+      })
+      const clearChecks = () => setChecked(new Set())
+
+      const applyBatch = async () => {
+        if (running) return
+        const ids = checkedChildren()
+        if (ids.length === 0) { setMsg({ kind: 'err', text: t.noRowsSelected }); return }
+        if (!batchPick.provider || !batchPick.model) { setMsg({ kind: 'err', text: t.noModelPicked }); return }
+        setMsg(null)
+        setBatch({ phase: 'running', op: 'model', total: ids.length, done: 0, ok: 0, failed: 0, skipped: 0, results: [] })
+        const counts = await runPool(ids, 4, id => applyTo(id, batchPick))
+        setBatch(prev => ({ ...prev, phase: 'done' }))
+        setMsg({
+          kind: counts.failed > 0 ? 'err' : 'ok',
+          text: t.modelSummary.replace('{ok}', String(counts.ok)).replace('{failed}', String(counts.failed)),
+        })
+      }
+
+      /** Map a subagent prompt error code to a readable sentence. */
+      const promptError = (code, fallback) => {
+        const raw = typeof code === 'string' ? code : ''
+        if (raw.includes('not-resumable')) return t.notResumable
+        if (raw.includes('delivery-unavailable')) return t.deliveryUnavailable
+        if (raw.includes('unauthorized')) return t.unauthorized
+        if (raw.includes('invalid-time-zone')) return t.invalidTimeZone
+        if (raw.includes('cancelled')) return t.cancelled
+        if (raw.includes('internal')) return t.internalError
+        if (raw.includes('bad-request')) return t.badRequest
+        return fallback || raw || t.failed
+      }
+
+      const promptOne = async (id, text, mode) => {
+        let requestId
+        try { requestId = globalThis.crypto?.randomUUID?.() } catch { requestId = undefined }
+        if (!requestId) requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`
+        const content = [{ type: 'text', text }]
+        let clientTimeZone
+        try { clientTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone } catch { clientTimeZone = undefined }
+        const body = {
+          requestId, childSessionId: id, delivery: mode, content,
+          ...(clientTimeZone ? { clientTimeZone } : {}),
+        }
+        let routed
+        try {
+          routed = await remote.subagents.prompt(body)
+        } catch (error) {
+          return { ok: false, message: error instanceof Error ? error.message : String(error) }
+        }
+        if (!routed || routed.ok !== true) {
+          const code = routed?.error?.code ?? ''
+          const message = promptError(code, routed?.error?.message)
+          return { ok: false, code, message: `${message}${code ? `（${code}）` : ''}` }
+        }
+        return { ok: true, messageId: routed.value?.messageId }
+      }
+
+      const sendBroadcast = async () => {
+        if (running) return
+        const text = promptDraft.trim()
+        if (!text) { setMsg({ kind: 'err', text: t.promptEmpty }); return }
+        const childIds = broadcastIds()
+        if (childIds.length === 0) { setMsg({ kind: 'err', text: t.noRowsSelected }); return }
+        const skipped = 0
+        setMsg(null)
+        setBatch({
+          phase: 'running', op: 'prompt', total: childIds.length, done: 0, ok: 0, failed: 0, skipped, results: [],
+        })
+        if (childIds.length === 0) {
+          setBatch(prev => ({ ...prev, phase: 'done' }))
+          setMsg({ kind: 'err', text: t.skippedOrdinary.replace('{count}', String(skipped)) })
+          return
+        }
+        const counts = await runPool(childIds, 4, id => promptOne(id, text, delivery))
+        setBatch(prev => ({ ...prev, phase: 'done' }))
+        setMsg({
+          kind: counts.failed > 0 ? 'err' : 'ok',
+          text: t.promptSummary.replace('{ok}', String(counts.ok)).replace('{failed}', String(counts.failed))
+            + (skipped > 0 ? ` · ${t.skippedOrdinary.replace('{count}', String(skipped))}` : ''),
+        })
+      }
+
+      const cancelBatch = () => { cancelRef.current = true }
 
       const empty = catalog.status === 'loading'
         ? t.loading
@@ -1419,9 +1632,9 @@ window.__ModuleLoader__.load({
                       ? h('div', { className: 'sms-set-empty' }, t.noSessions)
                       : null,
                     ...rows.map(row => h('button', {
+                      key: row.id,
                       className: 'sms-set-session',
                       type: 'button',
-                      key: row.id,
                       'data-selected': row.id === selected ? 'true' : undefined,
                       title: row.displayTitle ?? row.title ?? row.id,
                       onClick: () => setSelected(row.id),
@@ -1485,6 +1698,22 @@ window.__ModuleLoader__.load({
                   h('div', { className: 'sms-set-block-head' },
                     h('span', { className: 'sms-set-block-title' }, t.single),
                     h('span', { className: 'sms-set-desc' }, t.singleDesc),
+                    h('span', { className: 'sms-set-count' }, t.selectedCount.replace('{count}', String(checked.size))),
+                    h('button', { className: 'sms-set-btn', type: 'button', disabled: running, onClick: toggleAll }, t.selectAll),
+                    h('button', { className: 'sms-set-btn', type: 'button', disabled: running, onClick: clearChecks }, t.clearSelection),
+                  ),
+                  selectedRow === undefined ? null : h('div', { className: 'sms-set-checkrow' },
+                    h('input', {
+                      className: 'sms-set-checkbox',
+                      type: 'checkbox',
+                      checked: checked.has(selectedRow.id),
+                      'aria-label': `${t.selectColumn} ${selectedRow.displayTitle ?? selectedRow.title ?? selectedRow.id}`,
+                      disabled: running,
+                      onChange: () => toggleCheck(selectedRow.id),
+                    }),
+                    h('span', { className: 'sms-set-child-name', title: t.parentHint },
+                      `${t.parentLabel}：${selectedRow.displayTitle ?? selectedRow.title ?? t.untitled}`,
+                      h('span', { className: 'sms-set-child-route' }, t.parentHint)),
                   ),
                   children.length === 0
                     ? h('div', { className: 'sms-set-empty' }, t.appliedNothing)
@@ -1492,6 +1721,14 @@ window.__ModuleLoader__.load({
                       const chosen = childPick[child.id]
                       const choice = chosen ?? { provider: pick.provider, model: pick.model, effort: '', efforts: pickedEfforts }
                       return h('div', { className: 'sms-set-child-row', key: child.id },
+                        h('input', {
+                          className: 'sms-set-checkbox',
+                          type: 'checkbox',
+                          checked: checked.has(child.id),
+                          'aria-label': `${t.selectColumn} ${child.displayTitle ?? child.title ?? child.id}`,
+                          disabled: running,
+                          onChange: () => toggleCheck(child.id),
+                        }),
                         h('span', { className: 'sms-set-child-name', title: child.displayTitle ?? child.title ?? child.id },
                           child.displayTitle ?? child.title ?? child.id,
                           h('span', { className: 'sms-set-child-route' },
@@ -1517,6 +1754,111 @@ window.__ModuleLoader__.load({
                         }, t.apply),
                       )
                     })),
+                        h('div', { className: 'sms-set-batch' },
+          h('div', { className: 'sms-set-batch-head' },
+            h('span', { className: 'sms-set-batch-title' }, t.batchTitle),
+            h('span', { className: 'sms-set-desc' }, t.batchModelDesc),
+            h('span', { className: 'sms-set-count' }, t.selectedCount.replace('{count}', String(checked.size))),
+          ),
+          h('div', { className: 'sms-set-batch-row' },
+            h(ModelField, {
+              key: 'batch-model',
+              value: batchPick.provider && batchPick.model ? `${batchPick.provider}\u0000${batchPick.model}` : '',
+              groups,
+              label: t.chooseModel,
+              t,
+              disabled: running,
+              onPick: (choice) => {
+                if (choice === null) { setBatchPick({ provider: '', model: '', effort: '', efforts: [] }); return }
+                setBatchPick({ provider: choice.provider, model: choice.model, effort: choice.defaultEffort ?? '', efforts: choice.efforts ?? [] })
+              },
+            }),
+            h(EffortField, {
+              key: 'batch-effort',
+              value: batchPick.effort ?? '',
+              efforts: batchPick.efforts ?? [],
+              label: t.chooseEffort,
+              t,
+              disabled: running,
+              onPick: (choice) => setBatchPick(prev => ({ ...prev, effort: choice.value ?? '' })),
+            }),
+            h('button', {
+              className: 'sms-set-btn sms-set-primary',
+              type: 'button',
+              disabled: running || checked.size === 0 || groups.length === 0,
+              onClick: applyBatch,
+            }, batch.phase === 'running' && batch.op === 'model' ? t.batchApplying : t.batchApply),
+          ),
+          h('div', { className: 'sms-set-batch-row' },
+            h('textarea', {
+              className: 'sms-set-textarea',
+              placeholder: t.promptPlaceholder,
+              value: promptDraft,
+              rows: 1,
+              disabled: running,
+              onChange: event => setPromptDraft(event.target.value),
+            }),
+            h('select', {
+              className: 'sms-set-select',
+              value: delivery,
+              disabled: running,
+              'aria-label': t.promptDelivery,
+              onChange: event => setDelivery(event.target.value),
+            },
+              h('option', { value: 'queue' }, t.deliveryQueue),
+              h('option', { value: 'steer' }, t.deliverySteer),
+            ),
+            h('button', {
+              className: 'sms-set-btn sms-set-primary',
+              type: 'button',
+              disabled: running || checked.size === 0 || !promptDraft.trim(),
+              onClick: sendBroadcast,
+            }, batch.phase === 'running' && batch.op === 'prompt' ? t.sendingPrompt : t.sendPrompt),
+          ),
+          batch.phase !== 'idle'
+            ? h('div', { className: 'sms-set-progress', role: 'status', 'aria-live': 'polite' },
+              h('div', { className: 'sms-set-progress-bar' },
+                h('div', {
+                  className: 'sms-set-progress-fill',
+                  style: { width: `${batch.total === 0 ? 100 : Math.round(batch.done * 100 / batch.total)}%` },
+                }),
+              ),
+              h('div', { className: 'sms-set-count' },
+                t.batchProgress.replace('{done}', String(batch.done)).replace('{total}', String(batch.total)),
+                ' · ',
+                batch.op === 'model'
+                  ? t.modelSummary.replace('{ok}', String(batch.ok)).replace('{failed}', String(batch.failed))
+                  : t.promptSummary.replace('{ok}', String(batch.ok)).replace('{failed}', String(batch.failed)),
+                batch.skipped > 0 ? ` · ${t.skippedOrdinary.replace('{count}', String(batch.skipped))}` : '',
+              ),
+              ...batch.results.slice(-12).map((result, index) => h('div', {
+                className: 'sms-set-result',
+                'data-kind': result.ok ? 'ok' : 'err',
+                key: `${result.sessionId}-${index}`,
+              },
+                h('span', { className: 'sms-set-result-name', title: result.title }, result.title),
+                h('span', { className: 'sms-set-result-msg', title: result.message ?? '' },
+                  result.ok
+                    ? `${t.accepted}${result.messageId ? ` · ${result.messageId}` : ''}`
+                    : (result.message ?? t.notAccepted),
+                ),
+              )),
+              batch.phase === 'done'
+                ? h('button', {
+                    className: 'sms-set-btn',
+                    type: 'button',
+                    style: { alignSelf: 'flex-start' },
+                    onClick: () => setBatch({ phase: 'idle', op: null, total: 0, done: 0, ok: 0, failed: 0, skipped: 0, results: [] }),
+                  }, t.clearSelection)
+                : h('button', {
+                    className: 'sms-set-btn',
+                    type: 'button',
+                    style: { alignSelf: 'flex-start' },
+                    onClick: cancelBatch,
+                  }, t.cancelled),
+            )
+            : null,
+        ),
                 ),
                 msg !== null
                   ? h('div', { className: 'sms-set-msg', 'data-kind': msg.kind, role: 'status' }, msg.text)
