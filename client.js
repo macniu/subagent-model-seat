@@ -130,7 +130,7 @@ window.__ModuleLoader__.load({
         nav: 'Subagent Models', title: 'Subagent Model Configuration',
         loading: 'Loading…', noWorkspace: 'No workspaces found', noSessions: 'No conversations in this workspace',
         pick: 'Pick a conversation on the left', oneClick: 'Apply to all',
-        oneClickDesc: 'Checked subagents only; if none are checked, changes this conversation’s default delegation model',
+        oneClickDesc: 'Checked subagents only; if none are checked, changes this conversation’s default delegation model · batch model / broadcast',
         single: 'Configure individually', singleDesc: 'Check rows to batch-apply a model or broadcast a command',
         apply: 'Apply', applying: 'Applying…', applied: 'Applied', failed: 'Failed',
         appliedNothing: 'No subagent sessions yet',
@@ -1719,8 +1719,114 @@ window.__ModuleLoader__.load({
                       `${t.parentLabel}：${selectedRow.displayTitle ?? selectedRow.title ?? t.untitled}`,
                       h('span', { className: 'sms-set-child-route' }, t.parentHint)),
                   ),
-                  children.length === 0
-                    ? h('div', { className: 'sms-set-empty' }, t.appliedNothing)
+                  h('div', { className: 'sms-set-batch' },
+                  h('div', { className: 'sms-set-batch-head' },
+                    h('span', { className: 'sms-set-batch-title' }, t.batchTitle),
+                    h('span', { className: 'sms-set-desc' }, t.batchModelDesc),
+                    h('span', { className: 'sms-set-count' }, t.selectedCount.replace('{count}', String(checked.size))),
+                  ),
+                  h('div', { className: 'sms-set-batch-row' },
+                    h(ModelField, {
+                      key: 'batch-model',
+                      value: batchPick.provider && batchPick.model ? `${batchPick.provider}\u0000${batchPick.model}` : '',
+                      groups,
+                      label: t.chooseModel,
+                      t,
+                      disabled: running,
+                      onPick: (choice) => {
+                        if (choice === null) { setBatchPick({ provider: '', model: '', effort: '', efforts: [] }); return }
+                        setBatchPick({ provider: choice.provider, model: choice.model, effort: choice.defaultEffort ?? '', efforts: choice.efforts ?? [] })
+                      },
+                    }),
+                    h(EffortField, {
+                      key: 'batch-effort',
+                      value: batchPick.effort ?? '',
+                      efforts: batchPick.efforts ?? [],
+                      label: t.chooseEffort,
+                      t,
+                      disabled: running,
+                      onPick: (choice) => setBatchPick(prev => ({ ...prev, effort: choice.value ?? '' })),
+                    }),
+                    h('button', {
+                      className: 'sms-set-btn sms-set-primary',
+                      type: 'button',
+                      disabled: running || checked.size === 0 || groups.length === 0,
+                      onClick: applyBatch,
+                    }, batch.phase === 'running' && batch.op === 'model' ? t.batchApplying : t.batchApply),
+                  ),
+                  h('div', { className: 'sms-set-batch-row' },
+                    h('span', { className: 'sms-set-batch-title' }, `${t.promptTitle} →`),
+                    h('textarea', {
+                      className: 'sms-set-textarea',
+                      placeholder: t.promptPlaceholder,
+                      value: promptDraft,
+                      rows: 1,
+                      disabled: running,
+                      onChange: event => setPromptDraft(event.target.value),
+                    }),
+                    h('select', {
+                      className: 'sms-set-select',
+                      value: delivery,
+                      disabled: running,
+                      'aria-label': t.promptDelivery,
+                      onChange: event => setDelivery(event.target.value),
+                    },
+                      h('option', { value: 'queue' }, t.deliveryQueue),
+                      h('option', { value: 'steer' }, t.deliverySteer),
+                    ),
+                    h('button', {
+                      className: 'sms-set-btn sms-set-primary',
+                      type: 'button',
+                      disabled: running || checked.size === 0 || !promptDraft.trim(),
+                      onClick: sendBroadcast,
+                    }, batch.phase === 'running' && batch.op === 'prompt' ? t.sendingPrompt : t.sendPrompt),
+                  ),
+                  batch.phase !== 'idle'
+                    ? h('div', { className: 'sms-set-progress', role: 'status', 'aria-live': 'polite' },
+                      h('div', { className: 'sms-set-progress-bar' },
+                        h('div', {
+                          className: 'sms-set-progress-fill',
+                          style: { width: `${batch.total === 0 ? 100 : Math.round(batch.done * 100 / batch.total)}%` },
+                        }),
+                      ),
+                      h('div', { className: 'sms-set-count' },
+                        t.batchProgress.replace('{done}', String(batch.done)).replace('{total}', String(batch.total)),
+                        ' · ',
+                        batch.op === 'model'
+                          ? t.modelSummary.replace('{ok}', String(batch.ok)).replace('{failed}', String(batch.failed))
+                          : t.promptSummary.replace('{ok}', String(batch.ok)).replace('{failed}', String(batch.failed)),
+                        batch.skipped > 0 ? ` · ${t.skippedOrdinary.replace('{count}', String(batch.skipped))}` : '',
+                      ),
+                      ...batch.results.slice(-12).map((result, index) => h('div', {
+                        className: 'sms-set-result',
+                        'data-kind': result.ok ? 'ok' : 'err',
+                        key: `${result.sessionId}-${index}`,
+                      },
+                        h('span', { className: 'sms-set-result-name', title: result.title }, result.title),
+                        h('span', { className: 'sms-set-result-msg', title: result.message ?? '' },
+                          result.ok
+                            ? `${t.accepted}${result.messageId ? ` · ${result.messageId}` : ''}`
+                            : (result.message ?? t.notAccepted),
+                        ),
+                      )),
+                      batch.phase === 'done'
+                        ? h('button', {
+                            className: 'sms-set-btn',
+                            type: 'button',
+                            style: { alignSelf: 'flex-start' },
+                            onClick: () => setBatch({ phase: 'idle', op: null, total: 0, done: 0, ok: 0, failed: 0, skipped: 0, results: [] }),
+                          }, t.clearSelection)
+                        : h('button', {
+                            className: 'sms-set-btn',
+                            type: 'button',
+                            style: { alignSelf: 'flex-start' },
+                            onClick: cancelBatch,
+                          }, t.cancelled),
+                    )
+                    : null,
+                ),
+                          children.length === 0
+                            ? h('div', { className: 'sms-set-empty' }, t.appliedNothing)
                     : h('div', { className: 'sms-set-children' }, ...children.map(child => {
                       const chosen = childPick[child.id]
                       const choice = chosen ?? { provider: pick.provider, model: pick.model, effort: '', efforts: pickedEfforts }
@@ -1758,111 +1864,6 @@ window.__ModuleLoader__.load({
                         }, t.apply),
                       )
                     })),
-                        h('div', { className: 'sms-set-batch' },
-          h('div', { className: 'sms-set-batch-head' },
-            h('span', { className: 'sms-set-batch-title' }, t.batchTitle),
-            h('span', { className: 'sms-set-desc' }, t.batchModelDesc),
-            h('span', { className: 'sms-set-count' }, t.selectedCount.replace('{count}', String(checked.size))),
-          ),
-          h('div', { className: 'sms-set-batch-row' },
-            h(ModelField, {
-              key: 'batch-model',
-              value: batchPick.provider && batchPick.model ? `${batchPick.provider}\u0000${batchPick.model}` : '',
-              groups,
-              label: t.chooseModel,
-              t,
-              disabled: running,
-              onPick: (choice) => {
-                if (choice === null) { setBatchPick({ provider: '', model: '', effort: '', efforts: [] }); return }
-                setBatchPick({ provider: choice.provider, model: choice.model, effort: choice.defaultEffort ?? '', efforts: choice.efforts ?? [] })
-              },
-            }),
-            h(EffortField, {
-              key: 'batch-effort',
-              value: batchPick.effort ?? '',
-              efforts: batchPick.efforts ?? [],
-              label: t.chooseEffort,
-              t,
-              disabled: running,
-              onPick: (choice) => setBatchPick(prev => ({ ...prev, effort: choice.value ?? '' })),
-            }),
-            h('button', {
-              className: 'sms-set-btn sms-set-primary',
-              type: 'button',
-              disabled: running || checked.size === 0 || groups.length === 0,
-              onClick: applyBatch,
-            }, batch.phase === 'running' && batch.op === 'model' ? t.batchApplying : t.batchApply),
-          ),
-          h('div', { className: 'sms-set-batch-row' },
-            h('textarea', {
-              className: 'sms-set-textarea',
-              placeholder: t.promptPlaceholder,
-              value: promptDraft,
-              rows: 1,
-              disabled: running,
-              onChange: event => setPromptDraft(event.target.value),
-            }),
-            h('select', {
-              className: 'sms-set-select',
-              value: delivery,
-              disabled: running,
-              'aria-label': t.promptDelivery,
-              onChange: event => setDelivery(event.target.value),
-            },
-              h('option', { value: 'queue' }, t.deliveryQueue),
-              h('option', { value: 'steer' }, t.deliverySteer),
-            ),
-            h('button', {
-              className: 'sms-set-btn sms-set-primary',
-              type: 'button',
-              disabled: running || checked.size === 0 || !promptDraft.trim(),
-              onClick: sendBroadcast,
-            }, batch.phase === 'running' && batch.op === 'prompt' ? t.sendingPrompt : t.sendPrompt),
-          ),
-          batch.phase !== 'idle'
-            ? h('div', { className: 'sms-set-progress', role: 'status', 'aria-live': 'polite' },
-              h('div', { className: 'sms-set-progress-bar' },
-                h('div', {
-                  className: 'sms-set-progress-fill',
-                  style: { width: `${batch.total === 0 ? 100 : Math.round(batch.done * 100 / batch.total)}%` },
-                }),
-              ),
-              h('div', { className: 'sms-set-count' },
-                t.batchProgress.replace('{done}', String(batch.done)).replace('{total}', String(batch.total)),
-                ' · ',
-                batch.op === 'model'
-                  ? t.modelSummary.replace('{ok}', String(batch.ok)).replace('{failed}', String(batch.failed))
-                  : t.promptSummary.replace('{ok}', String(batch.ok)).replace('{failed}', String(batch.failed)),
-                batch.skipped > 0 ? ` · ${t.skippedOrdinary.replace('{count}', String(batch.skipped))}` : '',
-              ),
-              ...batch.results.slice(-12).map((result, index) => h('div', {
-                className: 'sms-set-result',
-                'data-kind': result.ok ? 'ok' : 'err',
-                key: `${result.sessionId}-${index}`,
-              },
-                h('span', { className: 'sms-set-result-name', title: result.title }, result.title),
-                h('span', { className: 'sms-set-result-msg', title: result.message ?? '' },
-                  result.ok
-                    ? `${t.accepted}${result.messageId ? ` · ${result.messageId}` : ''}`
-                    : (result.message ?? t.notAccepted),
-                ),
-              )),
-              batch.phase === 'done'
-                ? h('button', {
-                    className: 'sms-set-btn',
-                    type: 'button',
-                    style: { alignSelf: 'flex-start' },
-                    onClick: () => setBatch({ phase: 'idle', op: null, total: 0, done: 0, ok: 0, failed: 0, skipped: 0, results: [] }),
-                  }, t.clearSelection)
-                : h('button', {
-                    className: 'sms-set-btn',
-                    type: 'button',
-                    style: { alignSelf: 'flex-start' },
-                    onClick: cancelBatch,
-                  }, t.cancelled),
-            )
-            : null,
-        ),
                 ),
                 msg !== null
                   ? h('div', { className: 'sms-set-msg', 'data-kind': msg.kind, role: 'status' }, msg.text)
