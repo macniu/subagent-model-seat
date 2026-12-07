@@ -1252,10 +1252,6 @@ window.__ModuleLoader__.load({
       const buttonRef = useRef(null)
       const panelRef = useRef(null)
       const anchor = useAnchoredPanel(open, buttonRef, 200)
-      if (efforts.length === 0) return null
-      const display = value === ''
-        ? t.inherit
-        : (efforts.find(level => level.id === value)?.name ?? value)
 
       useEffect(() => {
         if (!open) return undefined
@@ -1272,6 +1268,14 @@ window.__ModuleLoader__.load({
           document.removeEventListener('keydown', onKey)
         }
       }, [open])
+
+      /* All hooks above; the empty-efforts bail-out must stay after them or
+         React throws "Rendered fewer hooks than expected" the moment a model
+         with effort levels is picked (empty -> non-empty between renders). */
+      if (efforts.length === 0) return null
+      const display = value === ''
+        ? t.inherit
+        : (efforts.find(level => level.id === value)?.name ?? value)
 
       const panel = open && anchor !== null
         ? portalNode(h('div', {

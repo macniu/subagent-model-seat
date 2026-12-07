@@ -3,34 +3,23 @@
 在子智能体会话的输入框里，像普通对话一样选择该会话使用的模型——包括原版的「模型 / 档位」两级面板，以及**按厂商或模型搜索**。DSH 原版对所有「已寻址（addressed）子智能体会话」隐藏了这个入口，Host 侧的 `session.selectModel` 也会用 `session/agent-busy: ... is owned by subagent routing` 直接拒绝。本插件把入口和写入通道都补回来，并在 **DSH 设置里新增一个独立页**，按工作区列出所有对话，可一键或逐个设置每个对话委派出去的子智能体模型。
 
 - 名称：`@local/subagent-model-seat`
-- 版本：`1.5.1`
+- 版本：`1.5.2`
 - 形态：Host 半 + Web Client 半（Host 只新增一条本地路由，无新 Remote、无插件私有持久化状态）
 - 生效范围：全部子会话（可续聊 / 一次性 / 未知模式）+ 普通会话，历史冷会话也能改
 
-## 本次新增（v1.5.1）
+## 本次新增（v1.5.2）
 
-**设置页「逐个配置」支持勾选后批量操作**（v1.5.0 的复选框在左侧对话树里、还会写主对话；按使用反馈改成现在这样）：
+**修复：选了模型还没点应用，设置页直接白屏。**
 
-- 复选框在右侧「逐个配置」里：每个子智能体行一个，顶部另有一行**主对话**。
-- **一键统一**：勾选了子智能体时只改勾选项，不再一下子全换；没勾选时保持原行为（改父对话的默认委派模型）。
-- **批量设置模型**：只写入勾选的子智能体，**永远不会写主对话**。
-- **群发提示词**：勾几个子智能体就发几个；**勾选主对话 = 发给它的全部子智能体**（去重，主对话自己不会被投递）。
-- 投递方式可选排队 / 插队；底部有进度、成功失败计数与逐条结果；运行中可取消，已发出的不撤回。
-
-```
-选中对话 → 逐个配置里勾 3 个子智能体 → 输入「继续开工」→ 发送 → 3 个子智能体同时继续跑
-勾选主对话 → 发送 → 这个对话的所有子智能体都收到
-```
-
-实现上**没有新增 Host 路由、没有新 Remote**：模型批量是并发 4 地复用既有 `POST /subagent-model-seat/select`；群发走 DSH 已有的 `ctx.remote.subagents.prompt({ requestId, childSessionId, delivery, content: [{type:'text',text}], clientTimeZone })`。每个目标单独生成 `requestId`（相同 id 会被幂等去重，只投一个），返回的 `messageId` 只代表指令已进入对方收件箱，不代表已经执行完。普通对话行不在选择范围内，因此不会再出现"跳过普通对话"。
+根因在 `EffortField`：`if (efforts.length === 0) return null` 写在 `useEffect` 之前。没选模型时档位列表为空 → 提前 return 少调一个 hook；选了模型后档位列表变非空 → 下次渲染多出一个 hook。React 遇到 hook 数量在两次渲染间改变会抛 "Rendered fewer hooks than expected"，整个设置面板被卸载，表现为白屏。修复：把提前 return 挪到所有 hook 之后，并加了 `tests/hook-order.cjs` 静态回归测试（扫描所有顶层函数，禁止在首个顶层 return 之后调用 hook；反向验证过：把 bug 放回去测试会 FAIL）。
 
 ## 本次新增（v1.4.2）
 
 **发版自动化**：仓库里加了 `.github/workflows/release.yml`。推一个 `v*` 标签，GitHub Actions 就会自动校验「标签版本 == package.json 版本」、语法检查两半代码、`npm pack` 打包、算 SHA256、建 Release 并把 `subagent-model-seat.tgz` 与 `SHA256SUMS.txt` 挂上去——不用再在网页上手动上传二进制。
 
 ```
-git tag -a v1.5.1 -m "Subagent Model Seat 1.5.1"
-git push origin v1.5.1
+git tag -a v1.5.2 -m "Subagent Model Seat 1.5.2"
+git push origin v1.5.2
 ```
 
 资产文件名不带版本号（`releases/latest/download/subagent-model-seat.tgz` 只解析 `latest`，文件名是字面量），所以老链接不会随版本更新失效。
@@ -219,6 +208,7 @@ needle 命中 `${厂商名} ${厂商 id}`  → 保留该厂商整组模型
 | `icon.svg` / `docs/preview.svg` / `docs/DETAIL.md` | 插件图标、详情页示意预览（无文字的 SVG）、详情入口。 |
 | `README.md` / `发布指南.md` | 本说明与分发安装指南（发布指南在工作区根目录）。 |
 | `tests/cleanup.cjs` | 卸载还原契约测试：验证两个 slot 与 Host 路由随 fiber.dispose 全部注销、无浏览器/磁盘持久写入、`model/selection` 无回滚代码。 |
+| `tests/hook-order.cjs` | v1.5.2 回归：静态扫描所有顶层函数，禁止首个顶层 return 之后调用 hook；锁定 EffortField 提前 return 的修复。把 bug 放回去会 FAIL。 |
 | `tests/batch.cjs` | v1.5.1 批量功能测试：左树无复选框、逐个配置块复选框、批量模型只写子智能体、全选群发去重、只勾主对话展开为全部子智能体、单勾两个子智能体只发两条、requestId 唯一、结果列表与成功 banner。 |
 | `.github/workflows/release.yml` | 发版自动化：推 `v*` 标签后校验标签与 `package.json` 版本一致、语法检查、`npm pack`、算 SHA256、建 Release 并挂上 `subagent-model-seat.tgz` 与 `SHA256SUMS.txt`。 |
 
@@ -232,6 +222,7 @@ needle 命中 `${厂商名} ${厂商 id}`  → 保留该厂商整组模型
 - 过滤测试（`/tmp/testfilter.cjs`）：空 / 厂商 / 模型 / 无匹配四类查询。
 - 卸载还原契约（`tests/cleanup.cjs`）：两个 slot 注册在 fiber.dispose 后清零、Host 路由在 effect disposer 后注销、client/host 两半均无持久写入、无 `model/selection` 回滚代码——`CLEANUP CONTRACT PASSED`。
 - 视觉：用真实主题 CSS 生成浅色 / 深色预览并截图核对，深色下无白底白字，分组标题吸顶交接正常；设置页浮层在滚动容器内不再被裁剪。
+- Hook 顺序回归（`tests/hook-order.cjs`）：PASS，反向验证（重引入 bug）会 FAIL。
 - 批量功能（`tests/batch.cjs`）：18 项断言全绿，关键点：批量模型只写 `c1,c2,c3` 不写主对话；全选时主对话展开后与已勾子智能体去重，3 个子智能体各收一条；只勾主对话也发 3 条；只勾 2 个子智能体就只发 2 条；`requestId` 两两不同。
 - 发版流程（`.github/workflows/release.yml`）：YAML 结构校验通过；标签与版本号一致性检查、`package.json`/`screenshots.json` 解析、`node --check` 两半代码、`npm pack` 与校验和生成都在流水线里跑，任一失败即不出 Release。
 
@@ -255,7 +246,7 @@ plugin_manager action=install_bundle \
   target=github:macniu/subagent-model-seat
 ```
 
-想钉住版本就加 `#` 后缀：`github:macniu/subagent-model-seat#v1.5.1`（tag）或 `#<40位commit>`（`git rev-parse HEAD` 的输出）。也可以把 `github:` 换成 `git+https://…` 用于 GitLab/自建 Git。
+想钉住版本就加 `#` 后缀：`github:macniu/subagent-model-seat#v1.5.2`（tag）或 `#<40位commit>`（`git rev-parse HEAD` 的输出）。也可以把 `github:` 换成 `git+https://…` 用于 GitLab/自建 Git。
 
 安装服务支持的形式见 `@deepseek-ai/dsh-plugin-manager/src/install-spec.ts`：registry 包名、**绝对**本地目录、git 地址（含 `#path:` 子目录）、tarball 直链。相对路径会被拒（`a local path must be absolute`）。
 
@@ -263,7 +254,7 @@ plugin_manager action=install_bundle \
 
 ```
 plugin_manager action=remove_bundle  target=@local/subagent-model-seat
-plugin_manager action=install_bundle target=github:macniu/subagent-model-seat#v1.5.1
+plugin_manager action=install_bundle target=github:macniu/subagent-model-seat#v1.5.2
 ```
 
 ### 从 Release 的 tgz 安装（仓库装不了时的备选）
