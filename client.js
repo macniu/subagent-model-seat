@@ -1881,7 +1881,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'sessions', 'remote', 'remote.session', 'modelDirectories', 'workspaces'],
+      inject: ['slots', 'sessions', 'remote', 'remote.session', 'remote.subagents', 'modelDirectories', 'workspaces'],
       apply(ctx) {
         ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section',
