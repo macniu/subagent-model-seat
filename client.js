@@ -856,12 +856,38 @@ window.__ModuleLoader__.load({
         ;(cell !== null && cell !== undefined && !cell.disabled ? cell : triggerRef.current)?.focus()
       }, [open, pane, showSearch])
 
+      // Opening the model pane must reveal the current model, the way the stock
+      // seat does: the list is usually taller than the panel and the checked row
+      // sits far down the catalogue. The first paint of a freshly opened pane
+      // centres the row; later keyboard moves only scroll enough to keep it
+      // visible, so paging with arrows never jumps around.
+      //
+      // scrollTop is set on the list itself instead of calling scrollIntoView:
+      // the menu is position:fixed, and scrollIntoView would also walk up and
+      // move the document behind it.
+      const centredOnce = useRef(false)
       useLayoutEffect(() => {
-        if (!open || pane !== 'model' || showSearch) return
+        if (!open || pane !== 'model') { centredOnce.current = false; return }
         if (activeIndex < 0) return
-        const node = listRef.current?.querySelectorAll('button[role="menuitemradio"]')[activeIndex]
-        node?.scrollIntoView?.({ block: 'nearest' })
-      }, [open, pane, activeIndex, showSearch])
+        const list = listRef.current
+        const nodes = list?.querySelectorAll?.('button[role="menuitemradio"]')
+        const node = nodes?.[activeIndex]
+        if (list === undefined || list === null || node === undefined || node === null) return
+        if (typeof list.getBoundingClientRect !== 'function') return
+        const listBox = list.getBoundingClientRect()
+        const nodeBox = node.getBoundingClientRect()
+        const offset = nodeBox.top - listBox.top
+        const target = centredOnce.current
+          ? (offset < 0
+            ? list.scrollTop + offset - 4
+            : offset + nodeBox.height > listBox.height
+              ? list.scrollTop + offset + nodeBox.height - listBox.height + 4
+              : null)
+          : list.scrollTop + offset - (listBox.height - nodeBox.height) / 2
+        centredOnce.current = true
+        if (target === null) return
+        list.scrollTop = Math.max(0, target)
+      }, [open, pane, activeIndex, query])
 
       // The menu paints into the viewport (position:fixed) so the composer
       // card's own overflow cannot crop it. Its offset is measured from the
@@ -1500,6 +1526,34 @@ window.__ModuleLoader__.load({
         if (open) searchRef.current?.focus?.()
       }, [open])
 
+      // Reveal the row that already carries the value when the picker opens.
+      // Without this the panel always starts at the first provider heading and
+      // the user has to hunt for the model that is shown on the trigger.
+      // scrollTop is set on the list itself so the surrounding dialog never
+      // moves, which scrollIntoView would cause.
+      const listRef = useRef(null)
+      const centredOnce = useRef(false)
+      useLayoutEffect(() => {
+        if (!open) { centredOnce.current = false; return }
+        const list = listRef.current
+        const node = list?.querySelector?.('.sms-st-row[data-current="true"]')
+        if (list === undefined || list === null || node === undefined || node === null) return
+        if (typeof list.getBoundingClientRect !== 'function') return
+        const listBox = list.getBoundingClientRect()
+        const nodeBox = node.getBoundingClientRect()
+        const offset = nodeBox.top - listBox.top
+        const target = centredOnce.current
+          ? (offset < 0
+            ? list.scrollTop + offset - 4
+            : offset + nodeBox.height > listBox.height
+              ? list.scrollTop + offset + nodeBox.height - listBox.height + 4
+              : null)
+          : list.scrollTop + offset - (listBox.height - nodeBox.height) / 2
+        centredOnce.current = true
+        if (target === null) return
+        list.scrollTop = Math.max(0, target)
+      }, [open, anchor, value, entries.length])
+
       const panel = open && anchor !== null
         ? portalNode(h('div', {
           className: 'sms-st-pop',
@@ -1525,7 +1579,7 @@ window.__ModuleLoader__.load({
               if (row !== undefined) choose(row)
             },
           }),
-          h('div', { className: 'sms-st-list' },
+          h('div', { className: 'sms-st-list', ref: listRef },
             h('button', {
               type: 'button',
               className: 'sms-st-row sms-st-row-inherit',

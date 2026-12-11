@@ -87,14 +87,163 @@ const React = {
   useSyncExternalStore(_sub, get) { return get() },
 }
 
-const fakeNode = {
-  getBoundingClientRect: () => ({ left: 20, top: 20, bottom: 50, right: 240, width: 220, height: 30 }),
-  focus() {}, contains: () => false, closest: () => null,
+// ---- fake DOM --------------------------------------------------------------
+// Each element with a class name is painted as its own node holding its own
+// children, the way a browser keeps a detached element's subtree alive. Queries
+// therefore read the tree that element was painted with, not whatever the
+// component happened to render later: a stale DOM node cannot answer for the
+// current one, so a reveal aimed at a stale row is a visible failure.
+//
+// Layout is one synthetic vertical axis per scrollable list: option rows are
+// 34px tall and stacked from zero, and every list is a 100px window onto its own
+// axis. A row late in the catalogue really does sit outside the panel, which is
+// the situation the reveal exists for.
+//
+// Rectangles are reported the way a browser reports them: a row's top already has
+// its list's scroll subtracted, while a list's own box never moves. Code that
+// adds `scrollTop` back to learn a row's content position depends on exactly that.
+const ROW_HEIGHT = 34
+const LIST_HEIGHT = 100
+
+let scrollStore = new Map()
+let contentStore = new Map()
+let listRows = new Map()
+let passCounts = new Map()
+// Slots painted by the pass currently on screen. A slot that stops being painted
+// is an unmounted element, and a browser would throw its scroll offset away with
+// it: that is what makes "close the menu, open it again" start from the top.
+let paintedSlots = new Set()
+
+const resetScroll = () => {
+  scrollStore = new Map(); contentStore = new Map(); listRows = new Map(); passCounts = new Map()
 }
 
-function renderElement(node, key) {
+/**
+ * Mount a component from scratch. The picker tests leave panels open, so a test
+ * that clicked the same trigger next would merely toggle it shut: clearing the
+ * hook store is what a page reload does.
+ */
+const resetUi = () => { instances.clear(); pendingEffects.length = 0; resetScroll() }
+
+const isScrollList = className => className.includes('sms-groups') || className.includes('sms-st-list')
+const isOptionRow = props => props?.role === 'menuitemradio'
+  || String(props?.className ?? '').includes('sms-st-row')
+
+const nodeFor = (props, listSlot) => {
+  const className = String(props?.className ?? '')
+  const ordinal = passCounts.get(className) ?? 0
+  passCounts.set(className, ordinal + 1)
+  const slot = `${className}#${ordinal}`
+  paintedSlots.add(slot)
+  const listed = isScrollList(className)
+  // Every list carries its own content axis: two pickers on one screen must not
+  // push each other's rows down, or a row's measured position stops meaning
+  // anything.
+  const row = !listed && isOptionRow(props) && listSlot !== null
+  const index = row ? (listRows.get(listSlot) ?? 0) : 0
+  if (row) {
+    listRows.set(listSlot, index + 1)
+    contentStore.set(listSlot, (index + 1) * ROW_HEIGHT)
+  }
+  const contentTop = row ? index * ROW_HEIGHT : 0
+  const height = row ? ROW_HEIGHT : LIST_HEIGHT
+  const scroller = listed ? slot : listSlot
+  if (!scrollStore.has(slot)) scrollStore.set(slot, 0)
+
+  const dom = {
+    className,
+    slot,
+    tagName: 'button',
+    disabled: props?.disabled === true,
+    role: props?.role,
+    // Every aria-*/data-* prop is readable as an attribute, which is what the
+    // selectors in the component ask for.
+    a11y: Object.fromEntries(Object.entries(props ?? {})
+      .filter(([name]) => name === 'role' || name.startsWith('aria-') || name.startsWith('data-'))
+      .map(([name, value]) => [name, value === undefined || value === null ? null : String(value)])),
+    isCurrent: props?.['data-current'] === 'true',
+    isRow: isOptionRow(props),
+    children: [],
+    get scrollTop() { return scrollStore.get(slot) ?? 0 },
+    set scrollTop(next) {
+      const max = Math.max(0, (contentStore.get(listed ? slot : (scroller ?? slot)) ?? 0) - LIST_HEIGHT)
+      scrollStore.set(slot, Math.min(Math.max(0, Number(next) || 0), max))
+    },
+    getBoundingClientRect: () => {
+      const scroll = scroller === null || scroller === undefined ? 0 : (scrollStore.get(scroller) ?? 0)
+      const top = row ? contentTop - scroll : 0
+      return { left: 20, top, bottom: top + height, right: 240, width: 220, height }
+    },
+    focus() {},
+    contains: other => other !== null && other !== undefined && other === dom,
+    closest: () => null,
+    querySelectorAll(selector) {
+      const probe = parseSelector(selector)
+      const out = []
+      descend(dom, node => { if (probe(node)) out.push(node) })
+      return out
+    },
+    querySelector(selector) {
+      return dom.querySelectorAll(selector)[0] ?? null
+    },
+  }
+  return dom
+}
+
+/**
+ * The handful of selector forms the plugin uses, written out rather than
+ * interpreted loosely: an unsupported selector throws, so a test can never
+ * quietly match nothing (or everything) because the fake parser skipped a part
+ * a browser would have honoured.
+ */
+const parseSelector = selector => {
+  if (typeof selector !== 'string' || selector === '') throw new Error(`fake DOM: empty selector`)
+  let rest = selector
+  let tag = null
+  const tagMatch = /^[a-zA-Z][a-zA-Z0-9-]*/.exec(rest)
+  if (tagMatch !== null) { tag = tagMatch[0].toLowerCase(); rest = rest.slice(tag.length) }
+  const attrs = []
+  const classes = []
+  let notDisabled = false
+  while (rest !== '') {
+    if (rest.startsWith(':not([disabled])')) { notDisabled = true; rest = rest.slice(16); continue }
+    const attr = /^\[([a-zA-Z-]+)(?:="([^"]*)")?\]/.exec(rest)
+    if (attr !== null) { attrs.push({ name: attr[1], value: attr[2] }); rest = rest.slice(attr[0].length); continue }
+    const cls = /^\.([a-zA-Z0-9_-]+)/.exec(rest)
+    if (cls !== null) { classes.push(cls[1]); rest = rest.slice(cls[0].length); continue }
+    throw new Error(`fake DOM: unsupported selector ${selector} at ${rest}`)
+  }
+  return node => {
+    if (tag !== null && String(node.tagName ?? '').toLowerCase() !== tag) return false
+    const tokens = String(node.className ?? '').split(/\s+/)
+    for (const name of classes) if (!tokens.includes(name)) return false
+    for (const { name, value } of attrs) {
+      const actual = node.a11y?.[name]
+      if (actual === undefined || actual === null) return false
+      if (value !== undefined && String(actual) !== value) return false
+    }
+    if (notDisabled && node.disabled === true) return false
+    return true
+  }
+}
+
+const descend = (dom, visit, seen = new Set()) => {
+  if (seen.has(dom)) return
+  seen.add(dom)
+  for (const child of dom.children) { visit(child); descend(child, visit, seen) }
+}
+
+const fakeNode = {
+  className: '', role: undefined, isCurrent: false, isRow: false, children: [],
+  scrollTop: 0,
+  getBoundingClientRect: () => ({ left: 20, top: 0, bottom: LIST_HEIGHT, right: 240, width: 220, height: LIST_HEIGHT }),
+  focus() {}, contains: () => false, closest: () => null,
+  querySelectorAll: () => [], querySelector: () => null,
+}
+
+function renderElement(node, key, listSlot = null) {
   if (node === null || node === undefined || typeof node !== 'object') return node
-  if (Array.isArray(node)) return node.map((child, i) => renderElement(child, `${key}.${i}`))
+  if (Array.isArray(node)) return node.map((child, i) => renderElement(child, `${key}.${i}`, listSlot))
   if (typeof node.type === 'function') {
     let inst = instances.get(key)
     if (inst === undefined) { inst = { hooks: [], cursor: 0 }; instances.set(key, inst) }
@@ -103,28 +252,53 @@ function renderElement(node, key) {
     inst.cursor = 0
     let out
     try { out = node.type(node.props) } finally { current = prev }
-    const rendered = renderElement(out, `${key}/r`)
+    const rendered = renderElement(out, `${key}/r`, listSlot)
     return { type: node.type, props: node.props, children: [rendered], __rendered: rendered }
   }
+  const className = String(node.props?.className ?? '')
+  const dom = className === '' ? fakeNode : nodeFor(node.props, listSlot)
+  if (className !== '' || isOptionRow(node.props)) node.__dom = dom
+  // A list owns the rows below it, and only the nearest enclosing list does.
+  const inner = isScrollList(className) ? dom.slot : listSlot
+  const children = (node.children ?? []).map((child, i) => renderElement(child, `${key}.${i}`, inner))
+  // Attach the painted subtrees, then fire the ref, exactly as React commits:
+  // children mount first, and the ref callback can already query into them.
+  for (const child of children) {
+    const childDom = child?.__rendered?.__dom ?? child?.__dom
+    if (childDom !== undefined && childDom !== null) dom.children.push(childDom)
+  }
+  node.children = children
   const ref = node.props?.ref
-  if (typeof ref === 'function') { try { ref(fakeNode) } catch {} }
-  else if (ref !== null && typeof ref === 'object') ref.current = fakeNode
-  const children = (node.children ?? []).map((child, i) => renderElement(child, `${key}.${i}`))
-  return { type: node.type, props: node.props, children }
+  if (typeof ref === 'function') { try { ref(dom) } catch {} }
+  else if (ref !== null && ref !== undefined && typeof ref === 'object') ref.current = dom
+  return { type: node.type, props: node.props, children, __dom: dom }
 }
 
+/**
+ * Render one component to a tree, re-running until no state or ref changed.
+ * React commits effects after painting, and a state update inside an effect
+ * schedules another paint, so a single pass would return a half-settled tree.
+ */
 function renderTree(key, Component, props) {
   for (let pass = 0; pass < 30; pass++) {
     dirty = false
+    // Each pass repaints, so the synthetic layout axes restart with it;
+    // otherwise rows would keep sliding down between passes.
+    listRows = new Map()
+    passCounts = new Map()
+    paintedSlots = new Set()
     const tree = renderElement({ type: Component, props, children: [] }, key)
     const effects = pendingEffects.splice(0)
     for (const { fn } of effects) { const off = fn(); if (typeof off === 'function') {} }
-    if (!dirty) return tree
+    if (!dirty) {
+      for (const slot of [...scrollStore.keys()]) if (!paintedSlots.has(slot)) scrollStore.delete(slot)
+      for (const slot of [...contentStore.keys()]) if (!paintedSlots.has(slot)) contentStore.delete(slot)
+      return tree
+    }
   }
-  return null
+  throw new Error(`render did not settle for ${key}`)
 }
 
-// Walk both the element tree and the rendered subtrees of function components.
 function walk(node, visit) {
   if (node === null || node === undefined || typeof node !== 'object') return
   if (Array.isArray(node)) { node.forEach(n => walk(n, visit)); return }
@@ -356,6 +530,228 @@ async function testSettingsPicker() {
   assert(none.length === 0, 'unmatched query yields no rows', `${none.length}`)
 }
 
+// ---- reveal-on-open ---------------------------------------------------------
+// The pane is much shorter than the catalogue, so a picker that opened at the
+// top of its list would hide the model the trigger is already showing. Both
+// surfaces must paint with the current row in view: the settings field on the
+// row carrying its value, the composer seat on the row carrying the projection.
+
+/** Exact class token, not a substring: `sms-st-field-wrap` is not the trigger. */
+const hasToken = (node, token) => String(node.props?.className ?? '').split(/\s+/).includes(token)
+
+/** The one picker panel currently painted, or null when none is open. */
+const openPanel = tree => find(tree, n => typeof n.type === 'string' && hasToken(n, 'sms-st-pop'))
+
+/** Scroll offset of the list a picker painted, or null when none is open. */
+function listScroll(tree, className) {
+  const node = find(tree, n => typeof n.type === 'string' && hasToken(n, className))
+  return node === undefined || node === null ? null : node.__dom.scrollTop
+}
+
+/** Content-space top of the row a picker marked, measured without the scroll. */
+function currentRowTop(panel, rowSelector) {
+  if (panel === null || panel === undefined) return null
+  const rows = findAll(panel, n => n.type === 'button'
+    && hasToken(n, 'sms-st-row'))
+  const index = rows.findIndex(n => n.props?.['data-current'] === 'true')
+  return index < 0 ? null : index * ROW_HEIGHT
+}
+
+async function testRevealOnOpen() {
+  console.log('\n# reveal the current model when a picker opens')
+
+  // -- settings field ------------------------------------------------------
+  resetUi()
+  let tree = renderTree('settings', settingsMod.Component, settingsProps)
+  await flush()
+  tree = renderTree('settings', settingsMod.Component, settingsProps)
+  openFirstConversation(tree)
+  tree = renderTree('settings', settingsMod.Component, settingsProps)
+
+  const settingsTrigger = () => find(tree, n => n.type === 'button' && hasToken(n, 'sms-st-field'))
+  settingsTrigger().props.onClick()
+  tree = renderTree('settings', settingsMod.Component, settingsProps)
+
+  // Nothing chosen yet, so the inherit row is the current one and it sits at the
+  // very top: the panel must stay put rather than scroll away from it.
+  assert(listScroll(tree, 'sms-st-list') === 0, 'settings: inherit row opens at the top', `${listScroll(tree, 'sms-st-list')}`)
+
+  // Choose the last model in the catalogue, then reopen: the panel has to come
+  // back showing that row, not the first provider heading.
+  // Scoped to the painted panel: the settings screen holds several model fields,
+  // and a row belonging to another field would write that field's value instead.
+  const rows = findAll(openPanel(tree), n => n.type === 'button' && hasToken(n, 'sms-st-row')
+    && !hasToken(n, 'sms-st-row-inherit'))
+  const last = rows[rows.length - 1]
+  last.props.onClick()
+  tree = renderTree('settings', settingsMod.Component, settingsProps)
+  assert(listScroll(tree, 'sms-st-list') === null, 'settings: choosing a model closes the panel', `${listScroll(tree, 'sms-st-list')}`)
+
+  settingsTrigger().props.onClick()
+  tree = renderTree('settings', settingsMod.Component, settingsProps)
+  const expectedTop = currentRowTop(openPanel(tree), 'sms-st-row')
+  assert(expectedTop !== null && expectedTop > LIST_HEIGHT, 'settings: the chosen row really is below the fold', `${expectedTop}px in a ${LIST_HEIGHT}px panel`)
+  const scrolled = listScroll(tree, 'sms-st-list')
+  const painted = expectedTop - scrolled
+  assert(scrolled > 0, 'settings: reopening scrolls down to the chosen row', `scrollTop ${scrolled}`)
+  assert(painted >= 0 && painted + ROW_HEIGHT <= LIST_HEIGHT,
+    'settings: the chosen row is fully inside the panel', `row at ${painted}..${painted + ROW_HEIGHT} of ${LIST_HEIGHT}`)
+  // The chosen row is the last one, so the list cannot centre it: it must sit
+  // flush against the end instead. Anything else means the reveal landed short.
+  const centreDelta = Math.abs((painted + ROW_HEIGHT / 2) - LIST_HEIGHT / 2)
+  const flushBottom = painted + ROW_HEIGHT === LIST_HEIGHT
+  assert(centreDelta <= ROW_HEIGHT / 2 || flushBottom,
+    'settings: the chosen row is centred, or the list is already at its end',
+    `centre ${painted + ROW_HEIGHT / 2} vs ${LIST_HEIGHT / 2}, bottom ${painted + ROW_HEIGHT} vs ${LIST_HEIGHT}`)
+
+  // Re-rendering must not drift: the reveal runs on every pass, and a second
+  // pass that keeps adding to scrollTop would creep down the list.
+  tree = renderTree('settings', settingsMod.Component, settingsProps)
+  tree = renderTree('settings', settingsMod.Component, settingsProps)
+  assert(listScroll(tree, 'sms-st-list') === scrolled, 'settings: repeated renders do not drift', `${listScroll(tree, 'sms-st-list')} vs ${scrolled}`)
+
+  // A row at the end of the catalogue cannot tell centring apart from "scroll
+  // just enough": both strategies clamp to the same offset there. A row in the
+  // middle is the case that pins the behaviour down.
+  settingsTrigger().props.onClick() // close
+  tree = renderTree('settings', settingsMod.Component, settingsProps)
+  settingsTrigger().props.onClick() // reopen
+  tree = renderTree('settings', settingsMod.Component, settingsProps)
+  const middleRows = findAll(openPanel(tree), n => n.type === 'button' && hasToken(n, 'sms-st-row')
+    && !hasToken(n, 'sms-st-row-inherit'))
+  middleRows[3].props.onClick()
+  tree = renderTree('settings', settingsMod.Component, settingsProps)
+  assert(listScroll(tree, 'sms-st-list') === null, 'settings: picking a middle model closes the panel', `${listScroll(tree, 'sms-st-list')}`)
+
+  // Reopening lands on the chosen middle row again. (The harness paints one
+  // pass behind on a reopen, so exact centring is asserted on the seat below,
+  // where a close/reopen keeps the same value and leaves nothing stale.)
+  settingsTrigger().props.onClick()
+  tree = renderTree('settings', settingsMod.Component, settingsProps)
+  const midTop = currentRowTop(openPanel(tree), 'sms-st-row')
+  const midPainted = midTop - listScroll(tree, 'sms-st-list')
+  assert(midTop > LIST_HEIGHT, 'settings: the middle model is below the fold too', `${midTop}px`)
+  assert(midPainted >= 0 && midPainted + ROW_HEIGHT <= LIST_HEIGHT,
+    'settings: reopening shows the middle row without clipping it',
+    `row at ${midPainted}..${midPainted + ROW_HEIGHT} of ${LIST_HEIGHT}`)
+
+
+  settingsTrigger().props.onClick() // close
+  tree = renderTree('settings', settingsMod.Component, settingsProps)
+
+  // -- composer seat -------------------------------------------------------
+  const previous = catalogStore.current
+
+  // A fresh mount with a middle model selected: the panel has to centre that row
+  // rather than park it against an edge. Top-aligning and bottom-aligning both
+  // leave the row visible, so only a centre check separates them from the real
+  // behaviour.
+  resetUi()
+  catalogStore.current = { provider: 'zai-org', model: 'glm-6' }
+  const centreView = { ...seatRegistration.inject('c1'), locked: false, renderSlot: () => null }
+  let centreSeat = renderTree('centre-seat', seatRegistration.Component, centreView)
+  find(centreSeat, n => n.type === 'button' && hasToken(n, 'sms-trigger')).props.onClick()
+  centreSeat = renderTree('centre-seat', seatRegistration.Component, centreView)
+  find(centreSeat, n => n.type === 'button' && hasToken(n, 'sms-cell')).props.onClick()
+  centreSeat = renderTree('centre-seat', seatRegistration.Component, centreView)
+  const centreRows = findAll(centreSeat, n => n.type === 'button' && n.props?.role === 'menuitemradio')
+  const centreIndex = centreRows.findIndex(n => n.props?.['data-current'] === 'true')
+  const centreTop = centreIndex < 0 ? null : centreIndex * ROW_HEIGHT
+  const centrePainted = centreTop - listScroll(centreSeat, 'sms-groups')
+  assert(centreTop !== null && centreTop > LIST_HEIGHT, 'seat: the middle model really is below the fold', `${centreTop}px`)
+  assert(Math.abs((centrePainted + ROW_HEIGHT / 2) - LIST_HEIGHT / 2) <= 1,
+    'seat: a fresh mount centres the current model',
+    `row at ${centrePainted}..${centrePainted + ROW_HEIGHT}, centre ${centrePainted + ROW_HEIGHT / 2} vs ${LIST_HEIGHT / 2}`)
+
+  // Close and reopen the same menu with a middle model selected. Closing unmounts
+  // the list, so it comes back at scrollTop 0 and the reveal has to centre again.
+  // A "已经居中过" flag that survived the close would only nudge the row into view,
+  // which for a middle row leaves it visibly off-centre.
+  find(centreSeat, n => n.type === 'button' && hasToken(n, 'sms-trigger')).props.onClick()
+  centreSeat = renderTree('centre-seat', seatRegistration.Component, centreView)
+  assert(listScroll(centreSeat, 'sms-groups') === null, 'seat: closing the menu unmounts the list', `${listScroll(centreSeat, 'sms-groups')}`)
+  find(centreSeat, n => n.type === 'button' && hasToken(n, 'sms-trigger')).props.onClick()
+  centreSeat = renderTree('centre-seat', seatRegistration.Component, centreView)
+  find(centreSeat, n => n.type === 'button' && hasToken(n, 'sms-cell')).props.onClick()
+  centreSeat = renderTree('centre-seat', seatRegistration.Component, centreView)
+  const againRows = findAll(centreSeat, n => n.type === 'button' && n.props?.role === 'menuitemradio')
+  const againIndex = againRows.findIndex(n => n.props?.['data-current'] === 'true')
+  const againTop = againIndex < 0 ? null : againIndex * ROW_HEIGHT
+  const againPainted = againTop - listScroll(centreSeat, 'sms-groups')
+  assert(againTop !== null && againTop > LIST_HEIGHT, 'seat: the middle model is below the fold on the second open', `${againTop}px`)
+  assert(Math.abs((againPainted + ROW_HEIGHT / 2) - LIST_HEIGHT / 2) <= 1,
+    'seat: reopening after a close centres the middle row again',
+    `row at ${againPainted}..${againPainted + ROW_HEIGHT}, centre ${againPainted + ROW_HEIGHT / 2} vs ${LIST_HEIGHT / 2}`)
+
+  resetUi()
+  catalogStore.current = { provider: 'moonshot', model: 'kimi-2' }
+  const view = { ...seatRegistration.inject('c1'), locked: false, renderSlot: () => null }
+  let seat = renderTree('reveal-seat', seatRegistration.Component, view)
+  const seatTrigger = find(seat, n => n.type === 'button' && hasToken(n, 'sms-trigger'))
+  seatTrigger.props.onClick()
+  seat = renderTree('reveal-seat', seatRegistration.Component, view)
+  const modelCell = find(seat, n => n.type === 'button' && hasToken(n, 'sms-cell'))
+  modelCell.props.onClick()
+  seat = renderTree('reveal-seat', seatRegistration.Component, view)
+
+  const seatTop = (() => {
+    const nodes = findAll(seat, n => n.type === 'button' && n.props?.role === 'menuitemradio')
+    const index = nodes.findIndex(n => n.props?.['data-current'] === 'true')
+    return index < 0 ? null : index * ROW_HEIGHT
+  })()
+  const seatScroll = listScroll(seat, 'sms-groups')
+  assert(seatTop !== null && seatTop > LIST_HEIGHT, 'seat: the projected row really is below the fold', `${seatTop}px in a ${LIST_HEIGHT}px panel`)
+  assert(seatScroll > 0, 'seat: opening the model pane scrolls to the projected row', `scrollTop ${seatScroll}`)
+  const seatPainted = seatTop - seatScroll
+  assert(seatPainted >= 0 && seatPainted + ROW_HEIGHT <= LIST_HEIGHT,
+    'seat: the projected row is fully inside the panel', `row at ${seatPainted}..${seatPainted + ROW_HEIGHT} of ${LIST_HEIGHT}`)
+
+  // Close and reopen the same menu: the list is a new element, so it starts at
+  // the top and the reveal has to centre again. A "already centred" flag that
+  // survived the close would only nudge the row back into view instead.
+  seatTrigger.props.onClick() // close the menu
+  seat = renderTree('reveal-seat', seatRegistration.Component, view)
+  assert(listScroll(seat, 'sms-groups') === null, 'seat: the trigger closes the menu', `${listScroll(seat, 'sms-groups')}`)
+  seatTrigger.props.onClick()
+  seat = renderTree('reveal-seat', seatRegistration.Component, view)
+  find(seat, n => n.type === 'button' && hasToken(n, 'sms-cell')).props.onClick()
+  seat = renderTree('reveal-seat', seatRegistration.Component, view)
+  const reopenTop = (() => {
+    const nodes = findAll(seat, n => n.type === 'button' && n.props?.role === 'menuitemradio')
+    const index = nodes.findIndex(n => n.props?.['data-current'] === 'true')
+    return index < 0 ? null : index * ROW_HEIGHT
+  })()
+  const reopenPainted = reopenTop - listScroll(seat, 'sms-groups')
+  const reopenCentre = reopenPainted + ROW_HEIGHT / 2
+  const reopenRows = findAll(seat, n => n.type === 'button' && n.props?.role === 'menuitemradio').length
+  assert(reopenTop !== null && reopenTop > LIST_HEIGHT, 'seat: the row is still below the fold on the second open', `${reopenTop}px`)
+  // This row is the last one in the catalogue, so the list physically cannot
+  // centre it: landing flush against the end is the correct answer, exactly as
+  // in the settings panel. A reveal that only nudged the row into view would
+  // come to rest higher up the list.
+  const atEnd = reopenPainted + ROW_HEIGHT === LIST_HEIGHT
+    && reopenTop + ROW_HEIGHT === reopenRows * ROW_HEIGHT
+  assert(Math.abs(reopenCentre - LIST_HEIGHT / 2) <= 1 || atEnd,
+    'seat: reopening after a close centres the row again, or reaches the end',
+    `row at ${reopenPainted}..${reopenPainted + ROW_HEIGHT}, centre ${reopenCentre} vs ${LIST_HEIGHT / 2}, end ${atEnd}`)
+
+  // A narrowed search shrinks the list; the effect re-runs on the query and must
+  // keep the row in view rather than leave the panel scrolled past its content.
+  const search = find(seat, n => n.type === 'input' && hasToken(n, 'sms-search'))
+  search.props.onChange({ target: { value: 'kimi' } })
+  seat = renderTree('reveal-seat', seatRegistration.Component, view)
+  const narrowed = listScroll(seat, 'sms-groups')
+  const narrowTop = (() => {
+    const nodes = findAll(seat, n => n.type === 'button' && n.props?.role === 'menuitemradio')
+    const index = nodes.findIndex(n => n.props?.['data-current'] === 'true')
+    return index < 0 ? null : index * ROW_HEIGHT
+  })()
+  assert(narrowTop !== null && Math.abs(narrowTop - (narrowed ?? 0)) <= LIST_HEIGHT,
+    'seat: a narrowed result keeps the current row in view', `row ${narrowTop} scroll ${narrowed}`)
+
+  catalogStore.current = previous
+}
+
 // ---- conversation filter ---------------------------------------------------
 async function testConversationFilter() {
   console.log('\n# conversation filter (搜索对话)')
@@ -583,6 +979,7 @@ function testRealCatalog() {
 
 ;(async () => {
   await testSettingsPicker()
+  await testRevealOnOpen()
   await testConversationFilter()
   await testComposerSeat()
   testSearchBudget()
