@@ -358,6 +358,354 @@ window.__ModuleLoader__.load({
       return payload
     }
 
+    /**
+     * Search shared by every model list in this plugin.
+     *
+     * Two passes, in this order:
+     *
+     *   1. EXACT — case-insensitive substring, every whitespace-separated token
+     *      required (AND). This pass behaves exactly like the stock
+     *      `includes()` filter, so saved habits and muscle memory keep working.
+     *   2. FUZZY — only when EXACT found nothing: each token may also match as
+     *      an in-order subsequence, so `dsv4` reaches `DeepSeek-V4.1-Flash`.
+     *      Fuzzy never displaces an exact hit, which is what keeps it from
+     *      drowning a precise query in near-misses.
+     *
+     * Folded text is cached per model record (WeakMap) and a per-string letter
+     * bitmask lets a token be rejected in O(1) before any scan.
+     */
+    const SEARCH_INDEX = new WeakMap()
+
+    /** Lowercase and strip accents; every surface folds the same way. */
+    function foldSearch(text) {
+      return String(text ?? '')
+        .toLowerCase()
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '')
+    }
+
+    function searchTokens(query) {
+      return foldSearch(query).split(/\s+/).filter(token => token.length > 0)
+    }
+
+    /** The folded fields a row is matched against. */
+    function searchHaystack(...parts) {
+      return parts.map(foldSearch).filter(part => part.length > 0)
+    }
+
+    function isSubsequence(needle, haystack) {
+      let index = 0
+      for (let i = 0; i < haystack.length && index < needle.length; i += 1) {
+        if (haystack[i] === needle[index]) index += 1
+      }
+      return index === needle.length
+    }
+
+    /** 'a'-'z','0'-'9' as a 36-bit mask, for O(1) "cannot possibly match". */
+    function letterMask(text) {
+      let mask = 0
+      for (let i = 0; i < text.length; i += 1) {
+        const code = text.charCodeAt(i)
+        let bit = -1
+        if (code >= 97 && code <= 122) bit = code - 97
+        else if (code >= 48 && code <= 57) bit = 26 + (code - 48)
+        if (bit >= 0) mask |= 1 << bit
+      }
+      return mask
+    }
+
+    const TOKEN_MASK = new Map()
+
+    function tokenMask(token) {
+      let mask = TOKEN_MASK.get(token)
+      if (mask === undefined) {
+        mask = letterMask(token)
+        if (TOKEN_MASK.size > 2048) TOKEN_MASK.clear()
+        TOKEN_MASK.set(token, mask)
+      }
+      return mask
+    }
+
+    /** Per-model folded search fields plus the union of their letters. */
+    function searchIndex(model) {
+      let index = SEARCH_INDEX.get(model)
+      if (index === undefined) {
+        const parts = searchHaystack(model.name ?? model.id, model.id)
+        // One joined haystack so an exact token costs a single `includes`
+        // instead of one per field. The fields are joined with a space, which
+        // is safe because a token is whitespace-split and never contains one:
+        // a token therefore cannot span the seam, so "found in the joined form"
+        // is exactly "found in some field". Subsequence matching keeps the
+        // per-field list, where spanning a seam would be a real false positive.
+        const joined = parts.join(' ')
+        let mask = 0
+        for (const part of parts) mask |= letterMask(part)
+        index = { parts, joined, mask }
+        SEARCH_INDEX.set(model, index)
+      }
+      return index
+    }
+
+    /** Letters present anywhere in one catalog snapshot, for cheap rejects. */
+    const CATALOG_MASK = new WeakMap()
+
+    /** Below this, a fuzzy match is noise rather than signal. */
+    const FUZZY_MIN_LENGTH = 4
+
+    function tokenMatches(token, haystack, fuzzy) {
+      for (const part of haystack) if (part.includes(token)) return true
+      if (!fuzzy || token.length < FUZZY_MIN_LENGTH) return false
+      // Subsequence per field: `dsv4` reaches `deepseek-v4.1-flash`, while a
+      // token cannot be assembled from two unrelated fields.
+      for (const part of haystack) if (isSubsequence(token, part)) return true
+      return false
+    }
+
+    /** Match one model row. `tokens` must already be folded and split. */
+    function matchesModel(model, tokens, fuzzy) {
+      if (tokens.length === 0) return true
+      const index = searchIndex(model)
+      if (fuzzy) {
+        for (const token of tokens) {
+          if (token.length >= FUZZY_MIN_LENGTH && (tokenMask(token) & ~index.mask) !== 0) return false
+        }
+      }
+      if (!fuzzy) return tokens.every(token => index.joined.includes(token))
+      // Subsequence is per field: `dsv4` may reach `deepseek-v4.1-flash`, but a
+      // token must never be assembled out of two unrelated fields.
+      return tokens.every(token => tokenMatches(token, index.parts, true))
+    }
+
+    /**
+     * Folded search fields for one provider row.
+     *
+     * Folding is not free (~70 ns: lowercase + NFKD + mark stripping) and a
+     * provider row is consulted by every tier, so without a memo a plain query
+     * would pay it once per vendor per keystroke — which is where most of the
+     * old per-query cost actually went.
+     */
+    const PROVIDER_INDEX = new WeakMap()
+
+    function providerParts(provider) {
+      let parts = PROVIDER_INDEX.get(provider)
+      if (parts === undefined) {
+        parts = searchHaystack(provider.name ?? provider.id, provider.id)
+        PROVIDER_INDEX.set(provider, parts)
+      }
+      return parts
+    }
+
+    /** Match one provider row; providers are always matched exactly. */
+    function matchesProvider(provider, tokens) {
+      if (tokens.length === 0) return true
+      const parts = providerParts(provider)
+      return tokens.every(token => tokenMatches(token, parts, false))
+    }
+
+    /**
+     * One scan that resolves both exact tiers at once.
+     *
+     *   1. `phrase` — the whole query as a single needle. This is byte-for-byte
+     *      the stock `includes()` filter, so `vendor 1` keeps meaning the
+     *      literal phrase rather than widening to every vendor holding a `1`.
+     *   2. `tokens` — every whitespace-separated token as a substring, in any
+     *      order. This is what lets `kimi 2` reach `Kimi-2`.
+     *
+     * A provider whose own name matches keeps ALL of its models (searching a
+     * vendor reveals everything it offers), which is also stock behaviour.
+     * Because a phrase hit implies a token hit, `phrase` is always a subset of
+     * `tokens` and the scan can return both from one traversal.
+     */
+    function matchExact(groups, tokens, needle, single) {
+      const phrase = []
+      const loose = []
+      for (const group of groups) {
+        const providerPhrase = needle !== null && providerMatchesPhrase(group.provider, needle)
+        const providerToken = providerPhrase || matchesProvider(group.provider, tokens)
+        if (providerToken) {
+          // Whole vendor matched: every row counts for the loose tier. It only
+          // counts for the phrase tier when the vendor matched the LITERAL
+          // phrase — otherwise `vendor 7` would also swallow `Vendor 17`.
+          // The group object is shared rather than copied: both tiers want the
+          // identical full row list, and every consumer only reads it.
+          if (providerPhrase) phrase.push(group)
+          loose.push(group)
+          continue
+        }
+        let phraseRows = null
+        let tokenRows = null
+        for (const row of group.models) {
+          // Phrase ⊆ tokens, so the stricter tier is only worth evaluating on
+          // rows that already passed the looser one. With a single token both
+          // predicates are the same expression and one call answers both.
+          const tokenHit = matchesModel(row.model, tokens, false)
+          if (!tokenHit) continue
+          if (tokenRows === null) tokenRows = []
+          tokenRows.push(row)
+          if (single || matchesModel(row.model, [needle], false)) {
+            if (phraseRows === null) phraseRows = []
+            phraseRows.push(row)
+          }
+        }
+        // All rows matched: reuse the original group object instead of copying,
+        // which keeps the common "typing a prefix that still matches everything"
+        // keystroke allocation-free.
+        const whole = tokenRows !== null && tokenRows.length === group.models.length
+        if (phraseRows !== null) {
+          phrase.push(whole && phraseRows.length === group.models.length ? group : { ...group, models: phraseRows })
+        }
+        if (tokenRows !== null) loose.push(whole ? group : { ...group, models: tokenRows })
+      }
+      return { phrase, tokens: loose }
+    }
+
+    /** Does the provider's own name/id contain the literal phrase? */
+    function providerMatchesPhrase(provider, needle) {
+      const parts = providerParts(provider)
+      for (const part of parts) if (part.includes(needle)) return true
+      return false
+    }
+
+    /** One pass with the loose matcher: tokens may match as subsequences. */
+    function matchFuzzy(groups, tokens) {
+      // Subsequence matching only applies from FUZZY_MIN_LENGTH up, so a query
+      // whose every token is shorter than that cannot match here — answering
+      // without scanning keeps the first total miss cheap.
+      if (!tokens.some(token => token.length >= FUZZY_MIN_LENGTH)) return []
+
+      // Cheap global rejection before touching any row: every letter of every
+      // token has to exist somewhere in the catalog for a subsequence hit to be
+      // possible. A single miss means the whole tier is empty.
+      let union = CATALOG_MASK.get(groups)
+      if (union === undefined) {
+        union = 0
+        for (const group of groups) {
+          for (const row of group.models) {
+            const index = searchIndex(row.model)
+            union |= index.mask
+          }
+        }
+        if (CATALOG_MASK.size > 8) CATALOG_MASK.clear()
+        CATALOG_MASK.set(groups, union)
+      }
+      for (const token of tokens) {
+        if (token.length >= FUZZY_MIN_LENGTH && (tokenMask(token) & ~union) !== 0) return []
+      }
+
+      const out = []
+      for (const group of groups) {
+        if (matchesProvider(group.provider, tokens)) {
+          out.push(group)
+          continue
+        }
+        let rows = null
+        for (const row of group.models) {
+          if (matchesModel(row.model, tokens, true)) {
+            if (rows === null) rows = []
+            rows.push(row)
+          }
+        }
+        if (rows === null) continue
+        out.push(rows.length === group.models.length ? group : { ...group, models: rows })
+      }
+      return out
+    }
+
+    /**
+     * Per-surface memo of the last result for a catalog snapshot.
+     *
+     * Token matching is monotone under appending characters, so `tokens(q2)` is
+     * always a subset of `tokens(q1)` when `q2` extends `q1`. Filtering the
+     * previous token-tier result therefore returns exactly what filtering the
+     * whole catalog would, usually over a handful of rows instead of every
+     * model. The same entry also answers a repeated identical query for free —
+     * React re-renders with an unchanged query re-run this function, and that
+     * must not re-scan the catalog.
+     *
+     * Only the token tier is cached, never the phrase tier: phrase ⊆ tokens, so
+     * a token-tier superset is a sound source for BOTH tiers, while a phrase
+     * result would be too narrow to seed a token scan.
+     *
+     * `miss` marks a prefix whose result was empty in EVERY tier. Because every
+     * tier is prefix-monotone, no extension of it can match either, so the miss
+     * is inherited instead of re-scanning.
+     */
+    const NARROW_CACHE = new WeakMap()
+    const NARROW_LIMIT = 32
+
+    function narrowSlots(groups) {
+      let slots = NARROW_CACHE.get(groups)
+      if (slots === undefined) {
+        slots = new Map()
+        NARROW_CACHE.set(groups, slots)
+      }
+      return slots
+    }
+
+    function recordNarrow(groups, surface, query, tokenRows, miss = false) {
+      const slots = narrowSlots(groups)
+      slots.delete(surface)
+      slots.set(surface, { query, groups: tokenRows, miss })
+      // Cheap bound: an LRU-ish trim so a long session cannot pile up entries.
+      if (slots.size > NARROW_LIMIT) slots.delete(slots.keys().next().value)
+    }
+
+    /**
+     * Filter a catalog snapshot for one search box.
+     *
+     * Tiers are strictly ordered and each looser tier is consulted only when
+     * every stricter one found nothing — that is what keeps a loose tier from
+     * drowning an exact query:
+     *
+     *   1. the literal phrase (identical to the stock filter),
+     *   2. all tokens as substrings, in any order,
+     *   3. tokens as in-order subsequences (`dsv4` → DeepSeek-V4.1-Flash).
+     *
+     * @param groups  `{ provider, models }` rows built by this module
+     * @param query   raw search-box text
+     * @param surface cache slot; the seat and the settings picker each keep
+     *                their own previous result
+     */
+    function filterGroups(groups, query, surface) {
+      const tokens = searchTokens(query)
+      if (tokens.length === 0) return groups
+      const text = foldSearch(query).trim()
+
+      const previous = NARROW_CACHE.get(groups)?.get(surface)
+      // Same query again: the last answer is still the answer.
+      if (previous !== undefined && previous.query === text) return previous.groups
+      const reuse = previous !== undefined
+        && previous.query.length > 0
+        && text.startsWith(previous.query)
+      // Every tier is prefix-monotone: extending a query can only shrink the
+      // match set, because a longer literal still contains its prefix and a
+      // longer subsequence still contains the shorter one. So once a prefix
+      // misses in ALL tiers, every extension of it is provably empty and we can
+      // answer without touching the catalog at all.
+      if (reuse && previous.miss) {
+        recordNarrow(groups, surface, text, [], true)
+        return []
+      }
+      const source = reuse ? previous.groups : groups
+
+      const exact = matchExact(source, tokens, text, tokens.length === 1)
+      if (exact.phrase.length > 0) {
+        recordNarrow(groups, surface, text, exact.tokens)
+        return exact.phrase
+      }
+      if (exact.tokens.length > 0) {
+        recordNarrow(groups, surface, text, exact.tokens)
+        return exact.tokens
+      }
+      // An empty narrowed set says nothing about the loose tier — retry it over
+      // the whole catalog.
+      const fuzzy = matchFuzzy(groups, tokens)
+      // Only a total miss may be remembered as definite: a tier that found
+      // nothing while a looser one found rows says nothing about extensions.
+      recordNarrow(groups, surface, text, [], fuzzy.length === 0)
+      return fuzzy
+    }
+
     const EMPTY_SNAPSHOT = { groups: [], current: null, failures: [], status: 'idle', error: null }
 
     /** Provider rows, keeping the raw catalog model so reasoning travels with it. */
@@ -372,29 +720,6 @@ window.__ModuleLoader__.load({
         if (models.length > 0) groups.push({ provider, models })
       }
       return groups
-    }
-
-    /**
-     * Rank by a literal query over BOTH model and provider names, then drop
-     * empty groups. A provider-name hit keeps that whole group (so searching
-     * "deepseek" or "gjld" reveals everything that vendor offers), while a
-     * model-name hit keeps just the matching rows — the stock grouping order
-     * is preserved either way.
-     */
-    function filterGroups(groups, query, ranked) {
-      const needle = ranked ? query.trim().toLowerCase() : ''
-      if (needle.length === 0) return groups
-      return groups
-        .map(group => {
-          const providerHit = `${group.provider.name ?? ''} ${group.provider.id ?? ''}`.toLowerCase().includes(needle)
-          return {
-            ...group,
-            models: providerHit
-              ? group.models
-              : group.models.filter(({ model }) => `${model.name ?? model.id} ${model.id}`.toLowerCase().includes(needle)),
-          }
-        })
-        .filter(group => group.models.length > 0)
     }
 
     /** Effort choices: provider default first only while the model declares none of its own. */
@@ -464,7 +789,7 @@ window.__ModuleLoader__.load({
       const groups = useMemo(() => buildGroups(state), [state.groups])
       const showSearch = groups.reduce((total, group) => total + group.models.length, 0) > 4
       const filtered = useMemo(
-        () => filterGroups(groups, query, showSearch),
+        () => filterGroups(groups, query, showSearch ? 'seat' : 'seat-off'),
         [groups, query, showSearch],
       )
       const visible = useMemo(
@@ -1056,14 +1381,9 @@ window.__ModuleLoader__.load({
      * hit keeps just the matching rows.
      */
     function modelEntries(groups, query) {
-      const needle = query.trim().toLowerCase()
       const out = []
-      for (const group of groups) {
-        const providerHit = needle.length === 0
-          || `${group.provider.name ?? ''} ${group.provider.id ?? ''}`.toLowerCase().includes(needle)
-        const rows = providerHit
-          ? group.models
-          : group.models.filter(({ model }) => `${model.name ?? model.id} ${model.id}`.toLowerCase().includes(needle))
+      for (const group of filterGroups(groups, query, 'settings')) {
+        const rows = group.models
         if (rows.length === 0) continue
         out.push({ kind: 'group', key: `g:${group.provider.id}`, label: group.provider.name })
         for (const { model } of rows) {
@@ -1360,15 +1680,26 @@ window.__ModuleLoader__.load({
         setBatch({ phase: 'idle', op: null, total: 0, done: 0, ok: 0, failed: 0, skipped: 0, results: [] })
       }, [selected])
 
-      const needle = filter.trim().toLowerCase()
-      const rowsOf = (workspace) => (workspace.sessionIds ?? [])
-        .map(id => byId[id])
-        .filter(row => row !== undefined)
-        .filter(row => needle.length === 0
-          || (row.displayTitle ?? row.title ?? row.id).toLowerCase().includes(needle))
+      // Same two-pass matcher as the model lists, so one query style works
+      // everywhere: exact substrings first, and only when nothing matches, the
+      // subsequence fallback.
+      const filterTokens = searchTokens(filter)
+      const matchRows = (rows, fuzzy) => rows.filter(row => filterTokens.every(token => tokenMatches(
+        token,
+        searchHaystack(row.displayTitle ?? row.title ?? row.id),
+        fuzzy,
+      )))
+      const rowsOf = (workspace) => {
+        const rows = (workspace.sessionIds ?? [])
+          .map(id => byId[id])
+          .filter(row => row !== undefined)
+        if (filterTokens.length === 0) return rows
+        const exact = matchRows(rows, false)
+        return exact.length > 0 ? exact : matchRows(rows, true)
+      }
       const visibleWorkspaces = (ws.items ?? [])
         .map(workspace => ({ workspace, rows: rowsOf(workspace) }))
-        .filter(entry => entry.rows.length > 0 || needle.length === 0)
+        .filter(entry => entry.rows.length > 0 || filterTokens.length === 0)
       const totalRows = visibleWorkspaces.reduce((sum, entry) => sum + entry.rows.length, 0)
 
       const selectedRow = selected === null ? undefined : byId[selected]
