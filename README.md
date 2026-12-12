@@ -3,9 +3,22 @@
 在子智能体会话的输入框里，像普通对话一样选择该会话使用的模型——包括原版的「模型 / 档位」两级面板，以及**按厂商或模型搜索**。DSH 原版对所有「已寻址（addressed）子智能体会话」隐藏了这个入口，Host 侧的 `session.selectModel` 也会用 `session/agent-busy: ... is owned by subagent routing` 直接拒绝。本插件把入口和写入通道都补回来，并在 **DSH 设置里新增一个独立页**，按工作区列出所有对话，可一键或逐个设置每个对话委派出去的子智能体模型。
 
 - 名称：`@local/subagent-model-seat`
-- 版本：`1.5.6`
+- 版本：`1.5.7`
 - 形态：Host 半 + Web Client 半（Host 只新增一条本地路由，无新 Remote、无插件私有持久化状态）
 - 生效范围：全部子会话（可续聊 / 一次性 / 未知模式）+ 普通会话，历史冷会话也能改
+
+## 本次修复（v1.5.7）
+
+**「装上了却看不到」——设置页入口消失、输入框旁座位不接管。**
+
+两个独立的原因，都出在插件的注册姿势上：
+
+1. **座位从未抢到（v1.0.0 起一直如此）。** `conversation.input.model` 是 `single` 槽，渲染器取 **priority 最小** 的那一条；官方 `model-selection` 是默认 `0`，`dsh-experimental-liveshare` 用 `-10`，而本插件写的是 `1000`——排序后永远排在最后，永远不渲染。改成 `-100` 后座位才真正接管。
+2. **整条注册被抛死（0.2.2-rc.3 起）。** 官方 `model-selection` 自己就声明了 `conversation.input.model.label` 和 `…options` 两个子槽。插件再声明一次会命中 `slot "…" is already declared` 守卫，`register` 直接抛异常，**连带同一次 `apply` 里的 `settings.section` 一起失效**——所以你既看不到设置项，也看不到座位，控制台里只有一条无害的报错。
+
+修法：注册前先用 `ctx.slots.spec(key)` 探测子槽是否已被别人声明，只声明没人占的；`ModelSeat` 拿到 `ownedChildren` 后，对不属于自己的子槽跳过 `renderSlot`（否则会命中 `SlotOwnershipError`）。
+
+验证：CDP 探针打开 GUI 后，`.sms-trigger` 出现在输入框右侧并显示当前模型与档位；设置对话框左栏出现「子智能体模型」并在点开后按工作区列出全部对话。
 
 ## 本次新增（v1.5.6）
 

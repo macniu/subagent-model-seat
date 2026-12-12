@@ -53,8 +53,13 @@ window.__ModuleLoader__.load({
       createPortal = null
     }
 
-    /** High enough to win the `single` seat over stock (default 0). */
-    const SEAT_PRIORITY = 1000
+    /**
+     * A `single` slot renders the LOWEST priority (entries sort ascending and the
+     * first entry wins), so the shipped seat at the default 0 and liveshare's
+     * viewer seat at -10 both beat a positive number. A negative value is the
+     * only way to take the seat.
+     */
+    const SEAT_PRIORITY = -100
 
     /** Same-origin route registered by the Host half. */
     const SELECT_PATH = '/subagent-model-seat/select'
@@ -739,7 +744,7 @@ window.__ModuleLoader__.load({
      * (available, directory, load, resolveText, select) plus runtime `locked`
      * and the renderer-provided `renderSlot` for this registration's children.
      */
-    function ModelSeat({ locked, available, directory, select, renderSlot }) {
+    function ModelSeat({ locked, available, directory, select, renderSlot, ownedChildren }) {
       const [open, setOpen] = useState(false)
       const [pane, setPane] = useState('root')
       const [query, setQuery] = useState('')
@@ -915,8 +920,15 @@ window.__ModuleLoader__.load({
 
       if (!available) return null
 
+      /**
+       * A sibling entry may already declare these children (the shipped seat
+       * declares both, on newer releases). `renderSlot` only renders the slots
+       * our own entry declared, so every child is behind its ownership flag.
+       */
+      const owns = ownedChildren ?? { label: true, options: true }
+
       /** The child slot other plugins contribute to, replayed with the shipped owner props. */
-      const renderOptions = (dismiss) => (typeof renderSlot === 'function'
+      const renderOptions = (dismiss) => (owns.options && typeof renderSlot === 'function'
         ? renderSlot('conversation.input.model.options', {
           locked: locked || busy,
           dismiss,
@@ -925,7 +937,7 @@ window.__ModuleLoader__.load({
         : null)
 
       const renderModelLabel = (provider, model, placement, selected) => {
-        if (typeof renderSlot === 'function') {
+        if (owns.label && typeof renderSlot === 'function') {
           return renderSlot('conversation.input.model.label', {
             provider: { id: provider.id, name: provider.name },
             model,
@@ -2283,14 +2295,33 @@ window.__ModuleLoader__.load({
           children: {},
         }, SettingsSection))
 
-        ctx.slots.inject('conversation.input.model', () => ctx.slots.register({
+        /**
+         * The shipped model-selection entry declares both children itself. A
+         * second declaration throws `slot "…" is already declared`, which kills
+         * this whole register (seat *and* settings section). Probe first and
+         * only claim what nobody else owns; `ModelSeat` then skips `renderSlot`
+         * for the children other plugins own.
+         */
+        const ownsChild = (key) => {
+          try {
+            return ctx.slots.spec?.(key) === undefined
+          } catch {
+            return false
+          }
+        }
+
+        ctx.slots.inject('conversation.input.model', () => {
+          const ownsLabel = ownsChild('conversation.input.model.label')
+          const ownsOptions = ownsChild('conversation.input.model.options')
+          const children = {}
+          if (ownsLabel) children['conversation.input.model.label'] = { kind: 'single', scope: 'session', inline: true }
+          if (ownsOptions) children['conversation.input.model.options'] = { kind: 'list', scope: 'session' }
+
+          return ctx.slots.register({
           name: 'conversation.input.model',
           id: 'subagent-model-seat',
           priority: SEAT_PRIORITY,
-          children: {
-            'conversation.input.model.label': { kind: 'single', scope: 'session', inline: true },
-            'conversation.input.model.options': { kind: 'list', scope: 'session' },
-          },
+          children,
           inject: (sessionId) => {
             const sessions = ctx.sessions
             const available = canSwitch(sessionId, sessions)
@@ -2309,6 +2340,7 @@ window.__ModuleLoader__.load({
                 load: () => {},
                 resolveText,
                 select: () => Promise.resolve(undefined),
+                ownedChildren: { label: ownsLabel, options: ownsOptions },
               }
             }
 
@@ -2320,6 +2352,7 @@ window.__ModuleLoader__.load({
               // guard, so this is intentionally a no-op.
               load: () => {},
               resolveText,
+              ownedChildren: { label: ownsLabel, options: ownsOptions },
               select: (selection) => {
                 const body = {
                   sessionId,
@@ -2337,7 +2370,8 @@ window.__ModuleLoader__.load({
               },
             }
           },
-        }, ModelSeat))
+        }, ModelSeat)
+        })
       },
     }
   },

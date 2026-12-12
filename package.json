@@ -1,6 +1,6 @@
 {
   "name": "@local/subagent-model-seat",
-  "version": "1.5.6",
+  "version": "1.5.7",
   "private": true,
   "type": "module",
   "exports": {
@@ -19,7 +19,8 @@
     "icon.svg",
     "README.md",
     "LICENSE",
-    "tests/cleanup.cjs"
+    "tests/cleanup.cjs",
+    "tests/slot-seat.cjs"
   ],
   "dsh": {
     "bundle": {
