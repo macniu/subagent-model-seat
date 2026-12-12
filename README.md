@@ -293,7 +293,7 @@ plugin_manager action=install_bundle \
   target=github:macniu/subagent-model-seat
 ```
 
-想钉住版本就加 `#` 后缀：`github:macniu/subagent-model-seat#v1.5.2`（tag）或 `#<40位commit>`（`git rev-parse HEAD` 的输出）。也可以把 `github:` 换成 `git+https://…` 用于 GitLab/自建 Git。
+想钉住版本就加 `#` 后缀：`github:macniu/subagent-model-seat#v1.5.7`（tag）或 `#<40位commit>`（`git rev-parse HEAD` 的输出）。也可以把 `github:` 换成 `git+https://…` 用于 GitLab/自建 Git。
 
 安装服务支持的形式见 `@deepseek-ai/dsh-plugin-manager/src/install-spec.ts`：registry 包名、**绝对**本地目录、git 地址（含 `#path:` 子目录）、tarball 直链。相对路径会被拒（`a local path must be absolute`）。
 
@@ -301,7 +301,7 @@ plugin_manager action=install_bundle \
 
 ```
 plugin_manager action=remove_bundle  target=@local/subagent-model-seat
-plugin_manager action=install_bundle target=github:macniu/subagent-model-seat#v1.5.2
+plugin_manager action=install_bundle target=github:macniu/subagent-model-seat#v1.5.7
 ```
 
 ### 从 Release 的 tgz 安装（仓库装不了时的备选）
